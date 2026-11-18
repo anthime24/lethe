@@ -23,3 +23,8 @@ venv/
 # OS / editors
 .DS_Store
 *.swp
+
+# Aider
+.aider.chat.history.md
+.aider.input.history
+.aider.tags.cache.v*/

@@ -1,0 +1,4 @@
+- name: ollama/huihui-code
+  edit_format: whole
+  extra_params:
+    num_ctx: 32768
