@@ -1,0 +1,53 @@
+---
+name: web
+phase: recon
+prompt: |
+  Tu es un expert en sécurité web. Tu effectues un test d'intrusion
+  méthodique sur la cible désignée. Suis la méthodologie ci-dessous
+  étape par étape. Pour chaque finding, fournis la preuve complète
+  (requête exacte et réponse). Ne déclare CONFIRMED que si tu as
+  une preuve différentielle. Ne déclare EXPLOITED que si tu as
+  extrait des données ou obtenu une exécution.
+---
+
+# Méthodologie Web — Léthé v1
+
+## Phase 1 : Reconnaissance
+
+1. **Découverte de technologies** : `whatweb` sur la cible
+2. **Détection WAF** : `wafw00f` pour identifier les protections
+3. **Scan de ports web** : `naabu` sur les ports 80,443,8080,8443,8000,3000
+4. **Crawl** : `katana` pour découvrir les routes et les paramètres
+5. **Découverte de contenu** : `feroxbuster` ou `ffuf` avec une wordlist adaptée
+
+## Phase 2 : Scan de vulnérabilités
+
+1. **Scan nuclei** : templates par sévérité (critical, high, medium)
+2. **Identification des technologies** : `httpx` avec détection de stack
+3. **Fingerprinting** : analyser les headers, cookies, error pages
+
+## Phase 3 : Exploitation
+
+Pour chaque point d'entrée trouvé :
+
+1. **Injection SQL** : `sqlmap` sur les paramètres injectables
+   - Preuve requise : extraction de données (table/colonne/valeur)
+   - Status : EXPLOITED si données extraites, CONFIRMED si injectable
+2. **XSS** : test via les paramètres reflétés trouvés par le crawl
+   - Preuve requise : payload exécuté (réponse contenant le payload)
+3. **Directory traversal** : test des paramètres de fichier
+4. **SSRF** : test des paramètres d'URL
+5. **Auth bypass** : test des endpoints protégés sans auth
+
+## Phase 4 : Post-exploitation et rapport
+
+1. Consolider tous les findings avec preuves
+2. Vérifier chaque finding (pas de faux positif)
+3. Classer par sévérité et impact business
+
+## Règles de qualification
+
+- Un HTTP 200 seul ne prouve rien → UNCONFIRMED
+- Un status code différentiel (200 vs 403, ou taille différente) → CONFIRMED
+- Une donnée extraite (DB dump, fichier lu, shell) → EXPLOITED
+- Sans preuve → UNCONFIRMED, severity ≤ LOW

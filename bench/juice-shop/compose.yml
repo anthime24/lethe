@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Lab Juice Shop pour les tests e2e de Léthé
+services:
+  juice-shop:
+    image: bkimminich/juice-shop:latest
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=unsafe
+    restart: unless-stopped

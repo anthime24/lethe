@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Léthé toolbox -- manifest of the web pentest tool subset baked into lethe-toolbox:dev.
+# toolbox/Dockerfile is the only consumer: it installs exactly what is listed here.
+# Bump a version by updating the version, url and sha256 columns together; the build fails
+# if a downloaded archive does not hash to the pinned sha256.
+#
+# Columns (whitespace separated):  KIND  NAME  VERSION  SHA256  URL
+#
+#   apt      Debian package, resolved against the pinned Debian base (VERSION/SHA256/URL: "-").
+#   bin-zip  Release zip holding a single executable called NAME  -> /usr/local/bin/NAME
+#   bin-tgz  Release tarball holding a single executable called NAME -> /usr/local/bin/NAME
+#   tree     Data tarball with one top-level directory; the Dockerfile decides where it lands
+#            (seclists -> /usr/share/seclists, nuclei-templates -> ~/nuclei-templates).
+#
+# Target architecture: linux/amd64 only (the sha256 values are for the amd64 archives).
+#
+# ProjectDiscovery sha256 values come from the checksum file published with each release
+# (nuclei_*_checksums.txt, httpx_*_checksums.txt, naabu-checksums.txt, katana-*-checksums.txt,
+# subfinder_*_checksums.txt, nuclei-templates-*_checksums.txt); ffuf's from ffuf_*_checksums.txt;
+# feroxbuster's matches the digest GitHub reports for the release asset. SecLists publishes no
+# checksum, so its value was computed from the tag archive and is pinned trust-on-first-use.
+
+# --- ProjectDiscovery -------------------------------------------------------------------
+bin-zip  nuclei       3.11.1   ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6  https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip
+bin-zip  httpx        1.12.0   9d8439e8b6c9aa7d1e2314817a392e00d5178da3af5652f7475f88868f418f76  https://github.com/projectdiscovery/httpx/releases/download/v1.12.0/httpx_1.12.0_linux_amd64.zip
+bin-zip  naabu        2.7.0    0cc77c0ca32d2f519ffbaa7665bb0e7c88c40753ab22f03551d453a1a823e9f0  https://github.com/projectdiscovery/naabu/releases/download/v2.7.0/naabu_2.7.0_linux_amd64.zip
+bin-zip  katana       1.8.0    cb027ae99d0757061b70c07a15c7a80f62c5a535ab52c4a329f80c4b0a7309d2  https://github.com/projectdiscovery/katana/releases/download/v1.8.0/katana_1.8.0_linux_amd64.zip
+bin-zip  subfinder    2.17.0   a39c3e5c7a26ef3c430915c4d6cbf7716a00f26769a75e9405aba796142eba37  https://github.com/projectdiscovery/subfinder/releases/download/v2.17.0/subfinder_2.17.0_linux_amd64.zip
+
+# --- Other pinned release binaries ------------------------------------------------------
+bin-tgz  ffuf         2.3.0    b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb  https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_amd64.tar.gz
+bin-tgz  feroxbuster  2.14.0   3ab2cefdb03af090bcf11c4b82bd85a7e8a2b4439237ac06993568eade28ee96  https://github.com/epi052/feroxbuster/releases/download/v2.14.0/x86_64-linux-feroxbuster.tar.gz
+
+# --- Data: wordlists and templates (offline-capable, no first-run download) -------------
+tree     nuclei-templates  10.5.2  016b7abbf931d4d1a851a5a568e44510dc61691dc8a5202e3b24e701515ec574  https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v10.5.2.tar.gz
+tree     seclists          2026.2  696d872f543bbbcdcbed64f1dd73671167b2d0281c074121cf63f3dd6ace386d  https://github.com/danielmiessler/SecLists/archive/refs/tags/2026.2.tar.gz
+
+# --- Debian packages (floating within the pinned Debian suite) --------------------------
+apt      nmap          -  -  -
+apt      sqlmap        -  -  -
+apt      whatweb       -  -  -
+apt      wafw00f       -  -  -
+# naabu is dynamically linked against libpcap.
+apt      libpcap0.8t64 -  -  -
+# iptables: the execution guard applies a per-run egress allow-list inside the container's own
+# network namespace (as root with NET_ADMIN), then drops every capability before the tool starts.
+apt      iptables      -  -  -

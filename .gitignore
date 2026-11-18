@@ -1,0 +1,25 @@
+# Reference clones (not part of this project)
+/cibles/
+/rea/
+
+# SDD scratch workspace
+/.superpowers/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.env
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+
+# OS / editors
+.DS_Store
+*.swp
