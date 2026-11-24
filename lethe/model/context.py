@@ -16,10 +16,11 @@ LOOP_CALL_TOKENS = 200  # JSON d'appel d'outil + surcoût de message, par tour
 LOOP_TURN_TOKENS = LOOP_OUTPUT_CHARS // 4 + LOOP_CALL_TOKENS  # tokens estimés par tour (1200)
 # Marge réservée au graphe de facts (+ KB) ; le rendu injecté, son titre et le contrat d'usage des
 # outils doivent y tenir (cf. tests/orchestrator/test_loop_facts.py). ``estimate_tokens`` sous-compte
-# le texte dense en placeholders jusqu'à ~2x : ne PAS augmenter GRAPH_RENDER_MAX_TOKENS sans
-# relever la marge.
+# le texte dense en placeholders jusqu'à ~2x : à 900, 2 x (900 + ~112 d'en-tête et de contrat) ~ 2024,
+# soit la marge. Ne PAS augmenter GRAPH_RENDER_MAX_TOKENS sans relever la marge ; la baisser laisse
+# de la place à l'injection de la KB.
 GRAPH_KB_MARGIN_TOKENS = 2000
-GRAPH_RENDER_MAX_TOKENS = 1500  # budget (estimé) du rendu du graphe injecté dans le prompt
+GRAPH_RENDER_MAX_TOKENS = 900  # budget (estimé) du rendu du graphe injecté dans le prompt
 
 
 class ContextBudgetError(RuntimeError):

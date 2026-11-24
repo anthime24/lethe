@@ -145,7 +145,7 @@ class TestCampaign:
                 if len(seen) == 1:
                     return FakeModelResponse(
                         content='{"kind":"cred","data":{"password":"zorgblatt"}}',
-                        stop_reason="end_turn",
+                        stop_reason="stop",  # finish_reason d'un vrai serveur pour une réponse texte
                     )
                 return FakeModelResponse(stop_reason="stop")
 

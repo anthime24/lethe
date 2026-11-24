@@ -36,16 +36,21 @@ class _Response:
 
 
 class _ScriptedModel:
-    """Rejoue des contenus fixes ; garde les messages reçus à chaque appel."""
+    """Rejoue des contenus fixes ; garde les messages reçus à chaque appel.
 
-    def __init__(self, contents):
+    ``stop_reason`` s'applique à chaque réponse rejouée : un vrai serveur OpenAI-compatible renvoie
+    ``finish_reason="stop"`` pour toute réponse texte normale.
+    """
+
+    def __init__(self, contents, stop_reason="end_turn"):
         self._contents = list(contents)
+        self._stop_reason = stop_reason
         self.calls: list[list[dict]] = []
 
     def complete(self, messages, tools=None):
         self.calls.append(messages)
         if self._contents:
-            return _Response(content=self._contents.pop(0))
+            return _Response(content=self._contents.pop(0), stop_reason=self._stop_reason)
         return _Response(stop_reason="stop")
 
 
@@ -167,6 +172,75 @@ def test_plain_text_still_ends_the_phase():
     assert len(model.calls) == 1
 
 
+# --- Terminaison : indépendante de stop_reason, mots-clés bornés -------------------------------
+
+_SERVER_STOP = "stop"  # finish_reason d'une réponse texte normale d'un serveur OpenAI-compatible
+
+
+def test_fact_with_real_server_stop_reason_is_routed_not_dropped():
+    model = _ScriptedModel(
+        ['{"kind":"service","data":{"host":"HOST_INTERNAL_001"}}', "STOP"], stop_reason=_SERVER_STOP
+    )
+    orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+    orch.run_phase("web")
+    assert [f.data["host"] for f in orch.graph.facts("service")] == ["HOST_INTERNAL_001"]
+    assert len(model.calls) == 2  # le fact n'a pas terminé la phase
+
+
+def test_finding_with_real_server_stop_reason_is_routed_not_dropped():
+    model = _ScriptedModel(
+        ['{"title":"XSS","evidence":"PLACEHOLDER_001 reflects"}', "STOP"], stop_reason=_SERVER_STOP
+    )
+    orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+    orch.run_phase("web")
+    assert len(orch.state.findings) == 1 and orch.graph.facts() == []
+    assert len(model.calls) == 2
+
+
+def test_fact_value_containing_stopped_does_not_end_the_phase():
+    stopped = '{"kind":"note","data":{"x":"scan STOPPED at login"}}'
+    host = '{"kind":"host","data":{"name":"HOST_INTERNAL_001"}}'
+    model = _ScriptedModel([stopped, host, "STOP"])
+    orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+    orch.run_phase("web")
+    assert [f.data["x"] for f in orch.graph.facts("note")] == ["scan STOPPED at login"]
+    assert orch.graph.facts("host")  # le tour suivant a bien eu lieu
+    assert len(model.calls) == 3
+
+
+def test_finding_mentioning_nonstop_does_not_end_the_phase():
+    finding = '{"title":"NONSTOP retries","evidence":"PLACEHOLDER_001 PHASE_COMPLETEX"}'
+    model = _ScriptedModel([finding, "STOP"])
+    orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+    orch.run_phase("web")
+    assert len(orch.state.findings) == 1 and len(model.calls) == 2
+
+
+def test_end_signals_end_the_phase_whatever_the_stop_reason():
+    for content in ("STOP", "PHASE_COMPLETE", "Tout est fait. PHASE_COMPLETE.", "Je dois STOP ici"):
+        for reason in ("end_turn", _SERVER_STOP):
+            model = _ScriptedModel([content, '{"kind":"host","data":{"name":"HOST_INTERNAL_001"}}'], stop_reason=reason)
+            orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+            orch.run_phase("web")
+            assert len(model.calls) == 1 and orch.graph.facts() == [], (content, reason)
+
+
+def test_unparseable_non_signal_text_still_ends_the_phase():
+    for reason in ("end_turn", _SERVER_STOP):
+        model = _ScriptedModel(["je réfléchis encore", '{"kind":"host","data":{"name":"HOST_INTERNAL_001"}}'], stop_reason=reason)
+        orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+        orch.run_phase("web")
+        assert len(model.calls) == 1 and orch.graph.facts() == []
+
+
+def test_max_iterations_still_caps_a_model_that_never_stops():
+    fact = '{"kind":"note","data":{"x":"PLACEHOLDER_001"}}'
+    model = _ScriptedModel([fact] * 50, stop_reason=_SERVER_STOP)
+    orch = Orchestrator(model, _Mcp(), _state(max_iterations=4), vault=PrivacyVault("t"))
+    orch.run_phase("web")
+    assert len(model.calls) == 4
+
+
 # --- Injection du graphe ------------------------------------------------------------------------
 
 
@@ -229,6 +303,9 @@ def test_contract_is_compact_and_fits_the_graph_margin_with_the_render():
     assert estimate_tokens(TOOL_USE_CONTRACT) <= 200
     total = GRAPH_RENDER_MAX_TOKENS + estimate_tokens(GRAPH_HEADER) + estimate_tokens(TOOL_USE_CONTRACT)
     assert total <= GRAPH_KB_MARGIN_TOKENS
+    # Pire cas réel : l'estimateur (len // 4) sous-compte ~2x le texte dense en placeholders. À 900,
+    # 2 x (900 + ~112) ~ 2024 : dans la marge de 2000 à une tolérance de 50 tokens près.
+    assert 2 * total <= GRAPH_KB_MARGIN_TOKENS + 50
 
 
 def test_history_tail_and_output_cut_follow_the_shared_loop_constants():

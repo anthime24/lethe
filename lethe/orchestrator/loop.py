@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from lethe.gateway.vault import PrivacyVault
@@ -11,6 +12,9 @@ from lethe.memory.factgraph import FactGraph
 from lethe.model.context import GRAPH_RENDER_MAX_TOKENS, LOOP_OUTPUT_CHARS, LOOP_TAIL
 from lethe.orchestrator.qualifier import Finding, FindingStatus, qualify
 from lethe.orchestrator.roles import DEFAULT_ROLE, Role, load_role
+
+# Mots-clés de fin de phase, bornés (\b) : « STOPPED » ou « NONSTOP » ne sont pas un signal.
+_END_SIGNAL_RE = re.compile(r"\b(?:STOP|PHASE_COMPLETE)\b")
 
 # Titre du message qui porte le rendu du FactGraph (mémoire de travail structurée).
 GRAPH_HEADER = "## Mémoire de travail (faits)\n"
@@ -137,13 +141,9 @@ class Orchestrator:
                 continue
 
             content = getattr(response, "content", "") or ""
-            stop_reason = getattr(response, "stop_reason", "stop")
 
-            if "STOP" in content or stop_reason == "stop":
-                break
-            if "PHASE_COMPLETE" in content:
-                break
-
+            # Parser D'ABORD : un serveur réel renvoie finish_reason="stop" pour toute réponse
+            # texte normale, donc ``stop_reason`` ne dit rien de la fin de phase et n'est jamais lu.
             finding = self._parse_finding(content)
             if finding:
                 self.state.findings.append(finding)
@@ -155,6 +155,12 @@ class Orchestrator:
                 self.graph.add(draft, self._vault)  # garde puis stocke ; ne lève jamais
                 continue
 
+            # Ni finding ni fact : fin de phase. Signal explicite d'abord (STOP / PHASE_COMPLETE,
+            # mots entiers) ; tout autre texte non parsable la termine aussi, et ``max_iterations``
+            # borne le reste. Les deux issues sont un ``break`` : le test des signaux garde l'intention
+            # lisible (et ne devient pas une sous-chaîne) si le texte libre devient un jour rejouable.
+            if _END_SIGNAL_RE.search(content):
+                break
             break
 
         return phase_findings
