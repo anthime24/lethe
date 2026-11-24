@@ -3,6 +3,15 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
+from lethe.orchestrator.roles import load_role
+
+
+class ContextBudgetError(RuntimeError):
+    """Le contexte requis dépasse ``num_ctx`` : la campagne refuse de démarrer."""
+
 
 def estimate_tokens(text: str) -> int:
     """Estimation grossière : ~4 chars par token."""
@@ -52,3 +61,41 @@ def summarize_tool_output(
             pass
 
     return truncate_output(text, budget_tokens)
+
+
+def required_context_tokens(
+    system_prompt: str,
+    tool_schemas: list[dict],
+    *,
+    result_turns: int = 6,
+    per_turn_tokens: int = 4000,
+    graph_kb_margin_tokens: int = 2000,
+) -> int:
+    """Tokens minimaux à garder dans la fenêtre : prompt + outils + tours de résultats + marge."""
+    return (
+        estimate_tokens(system_prompt)
+        + estimate_tokens(json.dumps(tool_schemas))
+        + result_turns * per_turn_tokens
+        + graph_kb_margin_tokens
+    )
+
+
+def check_context_budget(required: int, num_ctx: int) -> None:
+    """Refuse franchement si ``required`` ne tient pas dans ``num_ctx``."""
+    if required > num_ctx:
+        raise ContextBudgetError(
+            f"num_ctx trop petit : requis {required} tokens, disponible {num_ctx} "
+            "— augmentez num_ctx ou réduisez le prompt/les outils."
+        )
+
+
+def preflight_context(model: Any, mcp: Any, role_name: str = "web") -> int:
+    """Mesure le contexte requis par le rôle + les outils MCP et le confronte à ``model.num_ctx``.
+
+    Retourne le nombre de tokens requis ; lève ``ContextBudgetError`` s'il ne tient pas.
+    """
+    role = load_role(role_name)
+    system_prompt = f"{role.system_prompt}\n\n{role.methodology}"
+    required = required_context_tokens(system_prompt, mcp.list_tools())
+    check_context_budget(required, model.num_ctx)
+    return required

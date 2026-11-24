@@ -29,12 +29,14 @@ class ModelClient:
         temperature: float = 0.1,
         max_tokens: int = 4096,
         timeout: float = 120.0,
+        num_ctx: int = 8192,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._api_key = api_key
         self._temperature = temperature
         self._max_tokens = max_tokens
+        self.num_ctx = num_ctx
         self._client = httpx.Client(
             base_url=self._base_url,
             headers={"Authorization": f"Bearer {api_key}"},
@@ -53,6 +55,10 @@ class ModelClient:
             "temperature": self._temperature,
             "max_tokens": self._max_tokens,
         }
+
+        if self.num_ctx:
+            # Ollama consomme options.num_ctx ; pour vLLM c'est un flag de lancement, clé inoffensive côté mock.
+            payload["options"] = {"num_ctx": self.num_ctx}
 
         if tools:
             payload["tools"] = [

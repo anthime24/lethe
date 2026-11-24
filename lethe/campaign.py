@@ -16,6 +16,7 @@ from lethe.memory.distill import distill
 from lethe.memory.episodic import EpisodicMemory
 from lethe.memory.longterm import LongTermMemory
 from lethe.model.client import ModelClient
+from lethe.model.context import preflight_context
 from lethe.orchestrator.loop import CampaignState, Orchestrator
 from lethe.orchestrator.qualifier import Finding
 
@@ -91,6 +92,9 @@ def run_campaign(
     )
 
     orchestrator = Orchestrator(model=model, mcp=mcp, state=state)
+
+    # Refus franc avant tout outil : un num_ctx trop petit tronquerait silencieusement le prompt système.
+    preflight_context(model, mcp)
 
     if longterm:
         lessons = longterm.search(description_tok or " ".join(tokenized_targets), limit=5)

@@ -24,6 +24,9 @@ class FakeModelResponse:
 
 
 class FakeModel:
+    # Fenêtre confortable : le préflight de contexte lit model.num_ctx avant la boucle.
+    num_ctx = 65536
+
     def __init__(self):
         self._calls = 0
 
