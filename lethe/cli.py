@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0
+"""CLI Léthé : point d'entrée pour les campagnes de pentest."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from lethe.campaign import Scope, run_campaign
+from lethe.memory.longterm import LongTermMemory
+from lethe.model.client import ModelClient
+from lethe.report import build_report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="lethe",
+        description="Léthé — plateforme de pentest autonome souveraine",
+    )
+    parser.add_argument("command", choices=["run"], help="Commande à exécuter")
+    parser.add_argument("--scope", required=True, type=Path, help="Fichier JSON du scope")
+    parser.add_argument("--model-url", default="http://localhost:8000/v1", help="Endpoint du modèle")
+    parser.add_argument("--model-name", default="Qwen/Qwen2.5-Coder-32B-Instruct", help="Nom du modèle")
+    parser.add_argument("--db-url", default=None, help="URL SQLite/PostgreSQL pour la mémoire longue")
+    parser.add_argument("--max-iter", type=int, default=50, help="Kill-switch iterations")
+    parser.add_argument("--report", default="report.md", type=Path, help="Chemin du rapport")
+    parser.add_argument("--no-memory", action="store_true", help="Désactiver la mémoire longue")
+    parser.add_argument("--vault-ttl", type=int, default=86400, help="TTL du vault en secondes")
+
+    args = parser.parse_args()
+
+    scope_data = json.loads(args.scope.read_text())
+    scope = Scope(
+        targets=scope_data["targets"],
+        credentials=scope_data.get("credentials", {}),
+        description=scope_data.get("description", ""),
+    )
+
+    model = ModelClient(
+        base_url=args.model_url,
+        model=args.model_name,
+    )
+
+    longterm = None
+    if not args.no_memory:
+        longterm = LongTermMemory(db_url=args.db_url)
+
+    try:
+        result = run_campaign(
+            scope=scope,
+            model=model,
+            longterm=longterm,
+            vault_ttl=args.vault_ttl,
+            max_iterations=args.max_iter,
+        )
+
+        report = build_report(result, result.vault)
+        args.report.write_text(report, encoding="utf-8")
+        print(f"\nRapport écrit dans {args.report}")
+        print(f"Findings : {len(result.findings)}")
+        print(f"Leçons : {result.lessons_distilled} stockées, {result.lessons_rejected} rejetées")
+
+    finally:
+        model.close()
+        if longterm:
+            longterm.close()
+
+
+if __name__ == "__main__":
+    main()

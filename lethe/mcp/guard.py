@@ -6,8 +6,10 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-import docker
-from docker.errors import ContainerError, ImageNotFound
+try:
+    import docker
+except ImportError:
+    docker = None  # type: ignore[assignment]
 
 
 @dataclass(frozen=True)
@@ -22,14 +24,7 @@ class CompletedRun:
 
 
 class ExecutionGuard:
-    """Lance des commandes dans le conteneur Docker ``lethe-toolbox:dev``.
-
-    - Image : ``lethe-toolbox:dev`` (Tâche 4)
-    - Utilisateur par défaut : uid 10001 (non-root)
-    - Raw socket (nmap -sS, naabu SYN) : ``--user 0 --cap-add NET_RAW``
-    - Bornes de ressources : timeout, mémoire max
-    - Un seul run à la fois par guard (sérialisé)
-    """
+    """Lance des commandes dans le conteneur Docker ``lethe-toolbox:dev``."""
 
     def __init__(
         self,
@@ -40,6 +35,8 @@ class ExecutionGuard:
         self._image = image
         self._default_timeout_s = default_timeout_s
         self._default_mem_mb = default_mem_mb
+        if docker is None:
+            raise RuntimeError("Le package 'docker' n'est pas installé")
         self._client = docker.from_env()
         if not self._client.images.list(name=self._image):
             raise RuntimeError(f"Image Docker '{self._image}' introuvable")
@@ -60,13 +57,56 @@ class ExecutionGuard:
         timeout = timeout_s if timeout_s is not None else self._default_timeout_s
         mem = (mem_mb if mem_mb is not None else self._default_mem_mb) * 1024 * 1024
 
-        # TODO: implémenter l'exécution Docker
-        # - docker.containers.run(self._image, argv, ...)
-        # - user="0" + cap_add=["NET_RAW"] si needs_raw_socket, sinon user="10001"
-        # - mem_limit=mem
-        # - network_mode=network
-        # - detach=True puis container.wait(timeout=timeout)
-        # - capturer stdout/stderr
-        # - gérer le timeout (container.stop + timed_out=True)
-        # - retourner CompletedRun
-        raise NotImplementedError
+        user = "0" if needs_raw_socket else "10001"
+        cap_add = ["NET_RAW"] if needs_raw_socket else []
+
+        t0 = time.monotonic()
+        timed_out = False
+
+        container = self._client.containers.run(
+            self._image,
+            argv,
+            user=user,
+            cap_add=cap_add if cap_add else None,
+            mem_limit=mem,
+            network_mode=network,
+            detach=True,
+            stdout=True,
+            stderr=True,
+        )
+
+        try:
+            result = container.wait(timeout=timeout)
+            exit_code = result.get("StatusCode", -1)
+        except Exception:
+            timed_out = True
+            exit_code = -1
+            try:
+                container.stop(timeout=5)
+            except Exception:
+                try:
+                    container.kill()
+                except Exception:
+                    pass
+
+        duration = time.monotonic() - t0
+
+        try:
+            stdout = container.logs(stdout=True, stderr=False).decode(errors="replace")
+            stderr = container.logs(stdout=False, stderr=True).decode(errors="replace")
+        except Exception:
+            stdout = ""
+            stderr = ""
+
+        try:
+            container.remove(force=True)
+        except Exception:
+            pass
+
+        return CompletedRun(
+            exit_code=exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            timed_out=timed_out,
+            duration_seconds=duration,
+        )

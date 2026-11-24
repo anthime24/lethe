@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests de l'assemblage campagne + rapport."""
+
+import pytest
+
+from lethe.campaign import BANNER, CampaignResult, Scope, run_campaign
+from lethe.gateway.vault import Category, PrivacyVault
+from lethe.memory.longterm import LongTermMemory
+from lethe.mcp.guard import CompletedRun
+from lethe.orchestrator.qualifier import Finding, FindingStatus, Severity
+from lethe.report import build_report
+
+
+# ---------------------------------------------------------------------------
+# Mocks
+# ---------------------------------------------------------------------------
+
+class FakeModelResponse:
+    def __init__(self, content="", tool_use=None, stop_reason="stop"):
+        self.content = content
+        self.tool_use = tool_use
+        self.stop_reason = stop_reason
+        self.usage = {}
+
+
+class FakeModel:
+    def __init__(self):
+        self._calls = 0
+
+    def complete(self, messages, tools=None):
+        self._calls += 1
+        return FakeModelResponse(stop_reason="stop")
+
+    def close(self):
+        pass
+
+
+class FakeGuard:
+    def run(self, argv, **kwargs):
+        return CompletedRun(
+            exit_code=0, stdout="fake output", stderr="",
+            timed_out=False, duration_seconds=0.1,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+class TestBanner:
+    def test_banner_contains_warning(self):
+        assert "AUTORISÉ" in BANNER
+
+
+class TestReport:
+    def test_report_rehydrates_values(self):
+        vault = PrivacyVault("test-report")
+        vault.register("10.0.0.5", Category.IP_PRIVATE)
+        vault.register("http://10.0.0.5:3000", Category.URL)
+
+        findings = [
+            Finding(
+                title="SQLi in URL_001",
+                status=FindingStatus.CONFIRMED,
+                severity=Severity.HIGH,
+                technique="blind on URL_001",
+                evidence="GET URL_001/search?q=test → 200",
+                target="URL_001",
+                remediation="parameterize queries",
+            ),
+        ]
+        result = CampaignResult(
+            findings=findings,
+            lessons_distilled=1,
+            lessons_rejected=0,
+            vault=vault,
+            duration_seconds=42.0,
+        )
+        report = build_report(result, vault)
+        assert "10.0.0.5" in report or "3000" in report
+        assert "CONFIRMED" in report.lower() or "confirmed" in report
+
+    def test_report_contains_all_findings(self):
+        vault = PrivacyVault("test-report-2")
+        findings = [
+            Finding("F1", FindingStatus.CONFIRMED, Severity.HIGH,
+                    "t1", "e1", "target1"),
+            Finding("F2", FindingStatus.EXPLOITED, Severity.CRITICAL,
+                    "t2", "e2", "target2"),
+        ]
+        result = CampaignResult(
+            findings=findings, lessons_distilled=0,
+            lessons_rejected=0, vault=vault, duration_seconds=10.0,
+        )
+        report = build_report(result, vault)
+        assert "F1" in report
+        assert "F2" in report
+
+
+class TestCampaign:
+    def test_campaign_runs_and_returns_result(self):
+        scope = Scope(targets=["http://10.0.0.5:3000"], description="test")
+        model = FakeModel()
+        result = run_campaign(
+            scope=scope,
+            model=model,
+            max_iterations=3,
+            guard=FakeGuard(),
+        )
+        assert isinstance(result, CampaignResult)
+        assert result.duration_seconds >= 0
+
+    def test_campaign_with_memory(self):
+        scope = Scope(targets=["http://10.0.0.5:3000"], description="test")
+        model = FakeModel()
+        longterm = LongTermMemory()
+        result = run_campaign(
+            scope=scope,
+            model=model,
+            longterm=longterm,
+            max_iterations=3,
+            guard=FakeGuard(),
+        )
+        assert isinstance(result, CampaignResult)
+        longterm.close()
+
+    def test_vault_is_returned(self):
+        scope = Scope(targets=["http://10.0.0.5:3000"])
+        model = FakeModel()
+        result = run_campaign(scope=scope, model=model, max_iterations=1, guard=FakeGuard())
+        assert result.vault is not None

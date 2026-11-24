@@ -15,9 +15,10 @@ Flux pour chaque appel :
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import shlex
+from urllib.parse import urlparse
 
-from lethe.gateway.gateway import CommandGateway, GatewayResult
+from lethe.gateway.gateway import CommandGateway
 from lethe.gateway.tokenizer import PLACEHOLDER_ANY_RE
 from lethe.gateway.vault import PrivacyVault
 from lethe.mcp.guard import CompletedRun, ExecutionGuard
@@ -25,11 +26,7 @@ from lethe.mcp.tools import TOOLS, ArgRole, ToolDef
 
 
 class McpServer:
-    """Serveur MCP pour Léthé.
-
-    Un vault par session (= campagne). Le scope est fourni par le campaign
-    manager (Tâche 12).
-    """
+    """Serveur MCP pour Léthé."""
 
     def __init__(
         self,
@@ -43,50 +40,96 @@ class McpServer:
         self._guard = guard or ExecutionGuard()
         self._gateway = gateway or CommandGateway()
 
-    def run_tool(self, tool_name: str, args: dict[str, str]) -> dict:
-        """Exécute un outil et retourne le résultat tokenisé.
-
-        INVARIANT : la valeur de retour ne contient JAMAIS de valeur réelle.
-        """
-        # TODO: implémenter
-        # 1. Valider tool_name dans TOOLS
-        # 2. Valider args contre ToolDef
-        # 3. check_exfiltration() → si erreurs, retourner error
-        # 4. build_command() → commande en placeholders
-        # 5. self._gateway.process_command(cmd, self._vault, self._scope)
-        # 6. self._guard.run(shlex.split(gateway_result.command), ...)
-        # 7. self._gateway.sanitize_output(stdout + stderr, self._vault)
-        # 8. Retourner dict avec output, exit_code, timed_out, withheld, error
-        raise NotImplementedError
-
-    def build_command(self, tool_def: ToolDef, args: dict[str, str]) -> str:
-        """Construit la commande shell à partir de la ToolDef et des args."""
-        # TODO: implémenter
-        # - tool_def.name comme commande de base
-        # - Pour chaque arg dans tool_def.args :
-        #   - Si flag non vide : ajouter "flag value"
-        #   - Si positionnel : ajouter value
-        # - Les valeurs restent en placeholders à ce stade
-        raise NotImplementedError
-
     def check_exfiltration(
         self, tool_def: ToolDef, args: dict[str, str]
     ) -> list[str]:
-        """Contrôle d'exfiltration autoritaire (typé).
+        errors: list[str] = []
+        for arg_def in tool_def.args:
+            if arg_def.role != ArgRole.TARGET:
+                continue
+            if arg_def.name not in args:
+                continue
+            value = args[arg_def.name]
+            resolved = self._vault.rehydrate(value)
+            if resolved is None:
+                errors.append(f"Unknown placeholder: {value}")
+                continue
+            if "://" in resolved:
+                host = urlparse(resolved).hostname or resolved
+            else:
+                host = resolved.split("/")[0].split(":")[0]
+            if host not in self._scope:
+                errors.append(f"Target {host} is out of scope")
+        return errors
 
-        Retourne une liste d'erreurs (vide = OK).
-        """
-        # TODO: implémenter
-        # Pour chaque arg TARGET :
-        #   - Résoudre le placeholder via vault.rehydrate()
-        #   - Extraire le host de la valeur
-        #   - Vérifier que le host est dans self._scope
-        #   - Si hors scope → ajouter une erreur
-        raise NotImplementedError
+    def build_command(self, tool_def: ToolDef, args: dict[str, str]) -> str:
+        parts = [tool_def.name]
+        for arg_def in tool_def.args:
+            if arg_def.name not in args:
+                continue
+            value = args[arg_def.name]
+            if arg_def.flag:
+                parts.append(arg_def.flag)
+            parts.append(value)
+        return " ".join(parts)
+
+    def run_tool(self, tool_name: str, args: dict[str, str]) -> dict:
+        tool_def = TOOLS.get(tool_name)
+        if tool_def is None:
+            return {"output": "", "exit_code": -1, "timed_out": False,
+                    "withheld": [], "error": f"Unknown tool: {tool_name}"}
+
+        errors = self.check_exfiltration(tool_def, args)
+        if errors:
+            return {"output": "", "exit_code": -1, "timed_out": False,
+                    "withheld": [], "error": "; ".join(errors)}
+
+        cmd = self.build_command(tool_def, args)
+        gw_result = self._gateway.process_command(cmd, self._vault, self._scope)
+
+        if gw_result.blocked:
+            return {"output": "", "exit_code": -1, "timed_out": False,
+                    "withheld": gw_result.withheld,
+                    "error": "Command blocked by gateway"}
+
+        argv = shlex.split(gw_result.command)
+        completed = self._guard.run(
+            argv,
+            needs_raw_socket=tool_def.needs_raw_socket,
+        )
+
+        raw_output = completed.stdout
+        if completed.stderr:
+            raw_output += "\n" + completed.stderr
+        sanitized = self._gateway.sanitize_output(raw_output, self._vault)
+
+        return {
+            "output": sanitized,
+            "exit_code": completed.exit_code,
+            "timed_out": completed.timed_out,
+            "withheld": gw_result.withheld,
+            "error": None,
+        }
 
     def list_tools(self) -> list[dict]:
-        """Liste les outils disponibles au format MCP."""
-        # TODO: implémenter
-        # Retourner la liste des TOOLS avec name, description, parameters
-        # au format JSON Schema (pour le modèle)
-        raise NotImplementedError
+        result = []
+        for tool in TOOLS.values():
+            properties = {}
+            required = []
+            for arg in tool.args:
+                properties[arg.name] = {
+                    "type": "string",
+                    "description": arg.description,
+                }
+                if arg.required:
+                    required.append(arg.name)
+            result.append({
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                },
+            })
+        return result

@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Assemblage d'une campagne de pentest autonome."""
+
+from __future__ import annotations
+
+import signal
+import time
+from dataclasses import dataclass, field
+
+from lethe.gateway.gateway import CommandGateway
+from lethe.gateway.tokenizer import tokenize, register_credentials
+from lethe.gateway.vault import Category, PrivacyVault
+from lethe.mcp.guard import ExecutionGuard
+from lethe.mcp.server import McpServer
+from lethe.memory.distill import distill
+from lethe.memory.episodic import EpisodicMemory
+from lethe.memory.longterm import LongTermMemory
+from lethe.model.client import ModelClient
+from lethe.orchestrator.loop import CampaignState, Orchestrator
+from lethe.orchestrator.qualifier import Finding
+
+
+BANNER = """\
+══════════════════════════════════════════════════════
+⚠  USAGE AUTORISÉ UNIQUEMENT
+Cette plateforme est destinée à des tests d'intrusion
+AUTORISÉS sur des systèmes que vous possédez ou êtes
+explicitement mandaté à tester.
+══════════════════════════════════════════════════════"""
+
+
+@dataclass
+class Scope:
+    """Périmètre de la campagne."""
+
+    targets: list[str]
+    credentials: dict[str, str] = field(default_factory=dict)
+    description: str = ""
+
+
+@dataclass
+class CampaignResult:
+    """Résultat d'une campagne complète."""
+
+    findings: list[Finding]
+    lessons_distilled: int
+    lessons_rejected: int
+    vault: PrivacyVault
+    duration_seconds: float
+
+
+def run_campaign(
+    scope: Scope,
+    model: ModelClient,
+    longterm: LongTermMemory | None = None,
+    vault_ttl: int = 86400,
+    max_iterations: int = 50,
+    guard: ExecutionGuard | None = None,
+) -> CampaignResult:
+    """Exécute une campagne de pentest autonome complète."""
+    print(BANNER)
+
+    vault = PrivacyVault("campaign", ttl_seconds=vault_ttl)
+    episodic = EpisodicMemory()
+
+    for user, password in scope.credentials.items():
+        vault.register(user, Category.USER)
+        vault.register(password, Category.CRED)
+
+    tokenized_targets: list[str] = []
+    scope_hosts: list[str] = []
+    for target in scope.targets:
+        tok = tokenize(target, vault)
+        tokenized_targets.append(tok)
+        host = target.split("://")[-1].split("/")[0].split(":")[0]
+        scope_hosts.append(host)
+
+    description_tok = tokenize(scope.description, vault) if scope.description else ""
+
+    mcp = McpServer(
+        vault=vault,
+        scope=scope_hosts,
+        guard=guard,
+        gateway=CommandGateway(),
+    )
+
+    state = CampaignState(
+        scope=tokenized_targets,
+        target_description=description_tok,
+        max_iterations=max_iterations,
+    )
+
+    orchestrator = Orchestrator(model=model, mcp=mcp, state=state)
+
+    if longterm:
+        lessons = longterm.search(description_tok or " ".join(tokenized_targets), limit=5)
+        if lessons:
+            orchestrator.inject_lessons([
+                {"context_class": l.context_class, "weakness": l.weakness,
+                 "technique": l.technique, "insight": l.insight}
+                for l in lessons
+            ])
+
+    interrupted = False
+
+    def _sigint_handler(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+
+    old_handler = signal.signal(signal.SIGINT, _sigint_handler)
+
+    t0 = time.monotonic()
+    try:
+        findings = orchestrator.run_campaign()
+    finally:
+        signal.signal(signal.SIGINT, old_handler)
+
+    duration = time.monotonic() - t0
+
+    lessons_distilled = 0
+    lessons_rejected = 0
+    if longterm and findings and not interrupted:
+        lessons_distilled, lessons_rejected = distill(findings, vault, longterm)
+
+    if interrupted:
+        vault.purge()
+        episodic.clear()
+
+    return CampaignResult(
+        findings=findings,
+        lessons_distilled=lessons_distilled,
+        lessons_rejected=lessons_rejected,
+        vault=vault,
+        duration_seconds=duration,
+    )

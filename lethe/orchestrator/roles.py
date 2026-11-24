@@ -3,10 +3,15 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 _DEFAULT_DIR = Path(__file__).resolve().parent.parent.parent / "methodologies"
+
+_FRONT_RE = re.compile(r"\A---\s*\n(.*?\n)---\s*\n", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -20,18 +25,24 @@ class Role:
 
 
 def load_role(name: str, methodology_dir: Path | None = None) -> Role:
-    """Charge un rôle depuis ``methodologies/<name>.md``.
+    """Charge un rôle depuis ``methodologies/<name>.md``."""
+    d = methodology_dir or _DEFAULT_DIR
+    path = d / f"{name}.md"
+    text = path.read_text(encoding="utf-8")
 
-    Le fichier a un frontmatter YAML (``---`` … ``---``) avec ``name``,
-    ``phase`` et ``prompt``, suivis du corps Markdown de la méthodologie.
-    """
-    # TODO: implémenter
-    # 1. Lire methodologies/<name>.md
-    # 2. Parser le frontmatter YAML
-    # 3. Extraire name, phase, prompt
-    # 4. Le reste = methodology
-    # 5. Retourner Role
-    raise NotImplementedError
+    m = _FRONT_RE.match(text)
+    if not m:
+        raise ValueError(f"{path}: missing YAML frontmatter")
+
+    meta = yaml.safe_load(m.group(1))
+    methodology = text[m.end():]
+
+    return Role(
+        name=meta.get("name", name),
+        system_prompt=meta.get("prompt", ""),
+        methodology=methodology,
+        phase=meta.get("phase", "recon"),
+    )
 
 
 def list_roles(methodology_dir: Path | None = None) -> list[str]:
