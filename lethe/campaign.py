@@ -91,7 +91,7 @@ def run_campaign(
         max_iterations=max_iterations,
     )
 
-    orchestrator = Orchestrator(model=model, mcp=mcp, state=state)
+    orchestrator = Orchestrator(model=model, mcp=mcp, state=state, vault=vault)
 
     # Refus franc avant tout outil : un num_ctx trop petit tronquerait silencieusement le prompt système.
     preflight_context(model, mcp)

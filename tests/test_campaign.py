@@ -132,3 +132,24 @@ class TestCampaign:
         model = FakeModel()
         result = run_campaign(scope=scope, model=model, max_iterations=1, guard=FakeGuard())
         assert result.vault is not None
+
+    def test_campaign_vault_guards_model_emitted_facts(self):
+        # Le vault de la campagne est câblé dans l'orchestrateur : un secret du scope que le modèle
+        # recopie dans un fact est rejeté et n'atteint jamais le prompt du tour suivant.
+        secret = "zorgblatt"
+        seen: list[list[dict]] = []
+
+        class FactModel(FakeModel):
+            def complete(self, messages, tools=None):
+                seen.append(messages)
+                if len(seen) == 1:
+                    return FakeModelResponse(
+                        content='{"kind":"cred","data":{"password":"zorgblatt"}}',
+                        stop_reason="end_turn",
+                    )
+                return FakeModelResponse(stop_reason="stop")
+
+        scope = Scope(targets=["http://10.0.0.5:3000"], credentials={"admin": secret})
+        run_campaign(scope=scope, model=FactModel(), max_iterations=3, guard=FakeGuard())
+        assert len(seen) == 2  # le fact n'a pas arrêté la phase
+        assert not any(secret in m["content"] for call in seen for m in call)

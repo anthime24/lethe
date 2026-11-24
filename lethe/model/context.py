@@ -6,7 +6,20 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from lethe.orchestrator.roles import load_role
+from lethe.orchestrator.roles import DEFAULT_ROLE, load_role
+
+# --- Forme de la boucle réelle (orchestrator/loop.py) : source UNIQUE de la boucle ET du préflight.
+# Changer une valeur ici change les deux ; ne jamais les dupliquer en littéral ailleurs.
+LOOP_TAIL = 10  # derniers tours d'outils rejoués dans le prompt
+LOOP_OUTPUT_CHARS = 4000  # sortie d'outil coupée à N caractères (~ N // 4 tokens)
+LOOP_CALL_TOKENS = 200  # JSON d'appel d'outil + surcoût de message, par tour
+LOOP_TURN_TOKENS = LOOP_OUTPUT_CHARS // 4 + LOOP_CALL_TOKENS  # tokens estimés par tour (1200)
+# Marge réservée au graphe de facts (+ KB) ; le rendu injecté, son titre et le contrat d'usage des
+# outils doivent y tenir (cf. tests/orchestrator/test_loop_facts.py). ``estimate_tokens`` sous-compte
+# le texte dense en placeholders jusqu'à ~2x : ne PAS augmenter GRAPH_RENDER_MAX_TOKENS sans
+# relever la marge.
+GRAPH_KB_MARGIN_TOKENS = 2000
+GRAPH_RENDER_MAX_TOKENS = 1500  # budget (estimé) du rendu du graphe injecté dans le prompt
 
 
 class ContextBudgetError(RuntimeError):
@@ -67,16 +80,17 @@ def required_context_tokens(
     system_prompt: str,
     tool_schemas: list[dict],
     *,
-    result_turns: int = 10,
-    per_turn_tokens: int = 1200,
-    graph_kb_margin_tokens: int = 2000,
+    result_turns: int = LOOP_TAIL,
+    per_turn_tokens: int = LOOP_TURN_TOKENS,
+    graph_kb_margin_tokens: int = GRAPH_KB_MARGIN_TOKENS,
     completion_tokens: int = 4096,
 ) -> int:
     """Tokens minimaux à garder dans la fenêtre : prompt + outils + tours de résultats + marge + complétion.
 
-    Calé sur la boucle réelle (orchestrator/loop.py) : 10 derniers tours, sortie d'outil coupée à
-    4000 caractères (~1000 tokens) + petit JSON d'appel (~1200 tokens/tour). Le budget de complétion
-    (``max_tokens``) compte aussi dans ``num_ctx``.
+    Calé sur la boucle réelle (orchestrator/loop.py) via les constantes ``LOOP_*`` partagées :
+    ``LOOP_TAIL`` derniers tours, sortie d'outil coupée à ``LOOP_OUTPUT_CHARS`` caractères
+    (~1000 tokens) + petit JSON d'appel (``LOOP_TURN_TOKENS`` ~ 1200 tokens/tour). Le budget de
+    complétion (``max_tokens``) compte aussi dans ``num_ctx``.
     """
     return (
         estimate_tokens(system_prompt)
@@ -96,15 +110,14 @@ def check_context_budget(required: int, num_ctx: int) -> None:
         )
 
 
-def preflight_context(model: Any, mcp: Any, role_name: str = "web") -> int:
+def preflight_context(model: Any, mcp: Any, role_name: str = DEFAULT_ROLE) -> int:
     """Mesure le contexte requis par le rôle + les outils MCP et le confronte à ``model.num_ctx``.
 
     Retourne le nombre de tokens requis ; lève ``ContextBudgetError`` s'il ne tient pas.
     """
     role = load_role(role_name)
-    system_prompt = f"{role.system_prompt}\n\n{role.methodology}"
     required = required_context_tokens(
-        system_prompt,
+        role.full_prompt,
         mcp.list_tools(),
         completion_tokens=getattr(model, "max_tokens", 4096),
     )

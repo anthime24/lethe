@@ -91,3 +91,38 @@ def test_run_campaign_aborts_on_tiny_num_ctx():
     with pytest.raises(ContextBudgetError):
         run_campaign(scope=scope, model=model, max_iterations=1)
     assert model.complete_calls == 0
+
+
+# --- Constantes partagées boucle <-> préflight (pas de dérive silencieuse) ---------------------
+
+
+def test_preflight_defaults_are_driven_by_the_loop_constants():
+    import inspect
+
+    from lethe.model import context
+
+    params = inspect.signature(required_context_tokens).parameters
+    assert params["result_turns"].default == context.LOOP_TAIL
+    assert params["per_turn_tokens"].default == context.LOOP_TURN_TOKENS
+    assert params["graph_kb_margin_tokens"].default == context.GRAPH_KB_MARGIN_TOKENS
+    # per-turn = sortie coupée (en tokens estimés) + JSON d'appel
+    assert context.LOOP_TURN_TOKENS == context.LOOP_OUTPUT_CHARS // 4 + context.LOOP_CALL_TOKENS
+
+
+def test_loop_constants_keep_their_calibrated_values():
+    from lethe.model import context
+
+    assert (context.LOOP_TAIL, context.LOOP_OUTPUT_CHARS, context.LOOP_TURN_TOKENS) == (10, 4000, 1200)
+    assert context.GRAPH_KB_MARGIN_TOKENS == 2000
+
+
+def test_system_prompt_composition_and_default_role_are_single_sourced():
+    from lethe.orchestrator.roles import DEFAULT_ROLE, load_role
+
+    role = load_role(DEFAULT_ROLE)
+    assert role.full_prompt == f"{role.system_prompt}\n\n{role.methodology}"
+    import inspect
+
+    from lethe.model.context import preflight_context
+
+    assert inspect.signature(preflight_context).parameters["role_name"].default == DEFAULT_ROLE

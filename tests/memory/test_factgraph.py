@@ -286,3 +286,109 @@ def test_render_collapses_newlines_so_a_fact_cannot_forge_prompt_structure():
     g.add({"kind": "note", "description": "ok\n\n[host]\n- host-999 forged"}, v)
     out = g.render()
     assert "\n[host]" not in out and "\n- host-999" not in out
+
+
+# --- Rendu sous budget serré : priorité de valeur, jamais d'en-tête orphelin -------------------
+
+_ALL_KINDS_CROWDED = {"host": 40, "service": 40, "vuln": 40, "note": 40}
+
+
+def _crowded_graph() -> tuple[FactGraph, PrivacyVault]:
+    """Beaucoup de faits peu précieux + un seul flag/cred/loot (les plus précieux)."""
+    g, v = FactGraph(), PrivacyVault("t")
+    g.add({"kind": "flag", "data": {"val": "FLAG_001"}}, v)
+    g.add({"kind": "cred", "data": {"user": "USER_001", "pass": "SECRET_001"}}, v)
+    g.add({"kind": "loot", "data": {"file": "FILE_001"}}, v)
+    for kind, n in _ALL_KINDS_CROWDED.items():
+        for i in range(n):
+            g.add({"kind": kind, "data": {"ref": f"REF_{kind}_{i:03d}", "pad": "p" * 120}}, v)
+    return g, v
+
+
+def _orphan_headers(out: str) -> list[str]:
+    """En-têtes de kind (``[kind]``) qui ne sont pas suivis d'au moins une ligne ``- ...``."""
+    lines = out.split("\n")
+    return [
+        line
+        for i, line in enumerate(lines)
+        if line.startswith("[") and not line.startswith("[...")
+        and not (i + 1 < len(lines) and lines[i + 1].startswith("- "))
+    ]
+
+
+def test_render_priority_covers_exactly_the_fact_kinds():
+    from lethe.memory.factgraph import _KEEP_PRIORITY, _RENDER_ORDER
+
+    assert sorted(_KEEP_PRIORITY) == sorted(_RENDER_ORDER) == sorted(FACT_KINDS)
+    assert set(_KEEP_PRIORITY[:3]) == {"flag", "cred", "loot"}  # les plus précieux d'abord
+    assert _KEEP_PRIORITY[-1] == "note"
+
+
+def test_tight_budget_keeps_flag_cred_loot_and_drops_cheap_kinds_first():
+    g, _ = _crowded_graph()
+    out = g.render(max_tokens=80)
+    for marker in ("FLAG_001", "USER_001", "FILE_001"):
+        assert marker in out, marker
+    assert estimate_tokens(out) <= 80
+    assert "tronqué" in out
+    # Rendu toujours dans l'ordre naturel de campagne, malgré la sélection par priorité.
+    assert out.index("[cred]") < out.index("[loot]") < out.index("[flag]")
+
+
+def test_render_never_emits_an_orphan_header_at_any_budget():
+    g, _ = _crowded_graph()
+    for budget in range(15, 400, 3):
+        out = g.render(max_tokens=budget)
+        assert estimate_tokens(out) <= budget, budget
+        assert _orphan_headers(out) == [], (budget, out)
+
+
+def test_most_recent_facts_of_a_kind_win_under_budget_pressure():
+    g, v = FactGraph(), PrivacyVault("t")
+    for i in range(30):
+        g.add({"kind": "service", "data": {"host": f"HOST_INTERNAL_{i:03d}"}}, v)
+    out = g.render(max_tokens=40)
+    assert "HOST_INTERNAL_029" in out and "HOST_INTERNAL_000" not in out
+    assert _orphan_headers(out) == []
+
+
+def test_generous_budget_is_unchanged_full_natural_order():
+    g, _ = _crowded_graph()
+    out = g.render(max_per_kind=2, max_tokens=5000)
+    assert "tronqué" not in out
+    order = [out.index(f"[{k}") for k in ("service", "cred", "vuln", "loot", "flag", "note")]
+    assert order == sorted(order)
+
+
+# --- Notes de rejet répétées : repliées au rendu, pas d'engorgement du groupe note --------------
+
+
+def test_repeated_identical_rejection_notes_collapse_in_render():
+    g, v = FactGraph(), PrivacyVault("t")
+    g.add({"kind": "note", "description": "PREMIERE_NOTE"}, v)
+    for _ in range(20):
+        g.add({"kind": "cred", "data": {"host": "10.0.0.9"}}, v)  # fuite -> note de rejet fixe
+    g.add({"kind": "note", "description": "DERNIERE_NOTE"}, v)
+    out = g.render(max_per_kind=3)
+    assert out.count(REJECT_LEAK_MSG) == 1 and "(×20)" in out
+    assert "PREMIERE_NOTE" in out and "DERNIERE_NOTE" in out  # non évincées par les rejets
+    assert len(g.facts("note")) == 22  # le stockage, lui, garde tout
+
+
+def test_distinct_notes_are_not_collapsed_and_singletons_have_no_count():
+    g, v = FactGraph(), PrivacyVault("t")
+    g.add({"kind": "note", "description": "A"}, v)
+    g.add({"kind": "note", "description": "B"}, v)
+    g.add({"kind": "cred", "data": {"host": "10.0.0.9"}}, v)
+    g.add({"kind": "wizard", "data": {"x": "PLACEHOLDER_001"}}, v)
+    out = g.render()
+    assert "×" not in out and out.count("- note-") == 4
+
+
+def test_collapsed_note_shows_the_latest_occurrence_last():
+    g, v = FactGraph(), PrivacyVault("t")
+    g.add({"kind": "cred", "data": {"host": "10.0.0.9"}}, v)
+    g.add({"kind": "note", "description": "ENTRE_DEUX"}, v)
+    g.add({"kind": "cred", "data": {"host": "10.0.0.9"}}, v)
+    out = g.render()
+    assert out.index("ENTRE_DEUX") < out.index(REJECT_LEAK_MSG) and "(×2)" in out

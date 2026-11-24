@@ -24,6 +24,11 @@ FACT_KINDS = {"host", "service", "cred", "vuln", "loot", "flag", "note"}
 # Ordre de rendu (déroulé naturel d'une campagne) ; contient exactement FACT_KINDS.
 _RENDER_ORDER = ("host", "service", "cred", "vuln", "loot", "flag", "note")
 
+# Ordre de CONSERVATION sous budget serré, du plus précieux au moins précieux : flag/cred/loot sont
+# ce que le modèle ne doit jamais perdre ; les hôtes/services se redécouvrent, les notes sont
+# secondaires. Contient exactement FACT_KINDS (comme _RENDER_ORDER).
+_KEEP_PRIORITY = ("flag", "cred", "loot", "vuln", "service", "host", "note")
+
 # Plafond du texte cumulé d'un fact (clés + valeurs + description + source). Le scan « collé » de
 # verify_fact_text coûte ~n * 58 HMAC (mesuré : ~0,12 s pour 1000 caractères, ~2 s pour 20k) :
 # sans plafond, un fact démesuré est un vecteur de CPU. 1000 dépasse largement un fact légitime
@@ -159,34 +164,56 @@ class FactGraph:
     def render(self, max_per_kind: int = 8, max_tokens: int = 1500) -> str:
         """Vue compacte groupée par kind : au plus ``max_per_kind`` facts récents par kind.
 
-        La sortie tient en ``max_tokens`` (au sens de ``estimate_tokens``) ; au-delà, les lignes
-        les plus tardives sont retirées au profit d'un marqueur de troncature.
+        La sortie tient en ``max_tokens`` (au sens de ``estimate_tokens``). Si tout ne tient pas,
+        les kinds sont conservés par valeur décroissante (``_KEEP_PRIORITY`` : flag, cred, loot
+        d'abord ; notes en dernier), les plus récents d'abord à l'intérieur d'un kind, puis
+        ré-ordonnés dans l'ordre naturel de campagne et suivis d'un marqueur de troncature. Un
+        kind n'est jamais rendu sans au moins une ligne (pas d'en-tête orphelin). Les notes
+        strictement identiques (typiquement les rejets répétés) sont repliées en une ligne
+        ``(×N)``.
         """
         if max_tokens <= 0:
             return ""
-        lines: list[str] = []
+
+        selected: dict[str, list[tuple[Fact, int]]] = {}
+        totals: dict[str, int] = {}
         for kind in _RENDER_ORDER:
             group = self.facts(kind)
-            if not group:
-                continue
-            shown = group[-max_per_kind:] if max_per_kind > 0 else []
-            hidden = len(group) - len(shown)
-            lines.append(f"[{kind}]" + (f" (+{hidden} plus anciens)" if hidden else ""))
-            lines.extend(_format_fact(f) for f in shown)
+            entries = _collapse_identical(group) if kind == "note" else [(f, 1) for f in group]
+            shown = entries[-max_per_kind:] if max_per_kind > 0 else []
+            if shown:
+                selected[kind] = shown
+                totals[kind] = len(entries)
+
+        def block(kind: str, shown: list[tuple[Fact, int]]) -> list[str]:
+            hidden = totals[kind] - len(shown)
+            header = f"[{kind}]" + (f" (+{hidden} plus anciens)" if hidden else "")
+            return [header, *(_format_fact(f, n) for f, n in shown)]
+
+        def assemble(chosen: dict[str, list[tuple[Fact, int]]], *, truncated: bool) -> str:
+            lines = [ln for k in _RENDER_ORDER if k in chosen for ln in block(k, chosen[k])]
+            return "\n".join([*lines, _TRUNCATION_MARK] if truncated else lines)
 
         def fits(text: str) -> bool:
             return estimate_tokens(text) <= max_tokens
 
-        full = "\n".join(lines)
+        full = assemble(selected, truncated=False)
         if fits(full):
             return full
 
-        kept: list[str] = []
-        for line in lines:
-            if not fits("\n".join([*kept, line, _TRUNCATION_MARK])):
-                break
-            kept.append(line)
-        out = "\n".join([*kept, _TRUNCATION_MARK])
+        chosen: dict[str, list[tuple[Fact, int]]] = {}
+        for kind in _KEEP_PRIORITY:
+            if kind not in selected:
+                continue
+            kept: list[tuple[Fact, int]] = []
+            for entry in reversed(selected[kind]):  # les plus récents d'abord
+                if not fits(assemble({**chosen, kind: [entry, *kept]}, truncated=True)):
+                    break
+                kept.insert(0, entry)
+            if kept:
+                chosen[kind] = kept
+
+        out = assemble(chosen, truncated=True)
         while out and not fits(out):  # budget plus petit que le marqueur lui-même
             out = out[:-1]
         return out
@@ -197,9 +224,23 @@ class FactGraph:
         self._counters.clear()
 
 
-def _format_fact(fact: Fact) -> str:
+def _collapse_identical(group: list[Fact]) -> list[tuple[Fact, int]]:
+    """Replie les facts de contenu identique (data, description, source) en (dernier fact, N).
+
+    L'ordre est celui de la DERNIÈRE occurrence : un rejet répété reste « récent » sans occuper
+    N lignes. Le stockage n'est pas touché : seul le rendu replie.
+    """
+    merged: dict[tuple, tuple[Fact, int]] = {}
+    for fact in group:
+        key = (tuple(sorted(fact.data.items())), fact.description, fact.source)
+        count = merged.pop(key, (fact, 0))[1] + 1
+        merged[key] = (fact, count)
+    return list(merged.values())
+
+
+def _format_fact(fact: Fact, count: int = 1) -> str:
     """Une ligne par fact, sans saut de ligne ni espace multiple (le texte vient du modèle)."""
-    parts = [f"- {fact.id}"]
+    parts = [f"- {fact.id}" + (f" (×{count})" if count > 1 else "")]
     if fact.data:
         parts.append(" ".join(f"{k}={v}" for k, v in fact.data.items()))
     if fact.description:

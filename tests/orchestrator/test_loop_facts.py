@@ -1,0 +1,243 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Intégration orchestrateur <-> FactGraph : routage des facts, injection du rendu, anti-éviction.
+
+Le modèle émet des facts (``{"kind", "data"}``) par le même canal JSON que les findings
+(``{"title", "evidence"}``). L'orchestrateur route chaque forme au bon endroit, injecte le rendu
+du graphe dans le prompt et ré-ajoute le contrat d'usage des outils en DERNIER message à chaque
+tour, pour qu'il survive quand la fenêtre glisse.
+"""
+
+import json
+
+from lethe.gateway.vault import PrivacyVault
+from lethe.model.context import (
+    GRAPH_KB_MARGIN_TOKENS,
+    GRAPH_RENDER_MAX_TOKENS,
+    LOOP_OUTPUT_CHARS,
+    LOOP_TAIL,
+    estimate_tokens,
+)
+from lethe.orchestrator.loop import (
+    GRAPH_HEADER,
+    TOOL_USE_CONTRACT,
+    CampaignState,
+    Orchestrator,
+)
+from lethe.orchestrator.roles import load_role
+
+# --- Doubles -----------------------------------------------------------------------------------
+
+
+class _Response:
+    def __init__(self, content="", tool_use=None, stop_reason="end_turn"):
+        self.content = content
+        self.tool_use = tool_use
+        self.stop_reason = stop_reason
+
+
+class _ScriptedModel:
+    """Rejoue des contenus fixes ; garde les messages reçus à chaque appel."""
+
+    def __init__(self, contents):
+        self._contents = list(contents)
+        self.calls: list[list[dict]] = []
+
+    def complete(self, messages, tools=None):
+        self.calls.append(messages)
+        if self._contents:
+            return _Response(content=self._contents.pop(0))
+        return _Response(stop_reason="stop")
+
+
+class _Mcp:
+    def list_tools(self):
+        return [{"name": "nmap", "description": "scanner", "parameters": {"type": "object"}}]
+
+    def run_tool(self, name, args):
+        return {"output": f"[{name}]", "exit_code": 0}
+
+
+def _state(**kw):
+    return CampaignState(scope=["HOST_INTERNAL_001"], target_description="test", **kw)
+
+
+def _orch_empty(vault="default"):
+    v = PrivacyVault("t") if vault == "default" else vault
+    return Orchestrator(_ScriptedModel([]), _Mcp(), _state(), vault=v)
+
+
+def _orch_with_scripted_model(contents, vault="default"):
+    v = PrivacyVault("t") if vault == "default" else vault
+    return Orchestrator(_ScriptedModel(contents), _Mcp(), _state(), vault=v)
+
+
+def _web_role():
+    return load_role("web")
+
+
+# --- Tests de la brief -------------------------------------------------------------------------
+
+
+def test_model_fact_json_routed_to_graph():
+    # un contenu {"kind":"service","data":{...}} atterrit dans graph, pas dans findings
+    orch = _orch_with_scripted_model(
+        ['{"kind":"service","data":{"host":"HOST_INTERNAL_001"}}', "STOP"]
+    )
+    orch.run_phase("web")
+    assert orch.graph.facts("service") and orch.state.findings == []
+
+
+def test_finding_json_still_routed_to_findings():
+    orch = _orch_with_scripted_model(['{"title":"XSS","evidence":"PLACEHOLDER_001 reflects"}', "STOP"])
+    orch.run_phase("web")
+    assert len(orch.state.findings) == 1
+    assert orch.graph.facts() == []
+
+
+def test_build_messages_injects_graph_render():
+    orch = _orch_empty()
+    orch.graph.add({"kind": "flag", "data": {"val": "FLAG_001"}}, orch._vault)
+    msgs = orch._build_messages(_web_role())
+    assert any("FLAG_001" in m["content"] for m in msgs)
+
+
+def test_tool_rules_reappended_last_each_turn():  # Review Focus-adjacent, acceptance 6.8
+    orch = _orch_empty()
+    for _ in range(30):  # window slides
+        orch.state.tool_history.append({"call": {"name": "nmap"}, "output": "x" * 100})
+    msgs = orch._build_messages(_web_role())
+    assert "tool" in msgs[-1]["content"].lower()  # tool-use contract is the last message
+
+
+# --- Routage ------------------------------------------------------------------------------------
+
+
+def test_fact_continues_the_loop_and_is_visible_next_turn():
+    model = _ScriptedModel(['{"kind":"cred","data":{"user":"USER_001"}}', "STOP"])
+    orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+    orch.run_phase("web")
+    assert len(model.calls) == 2  # le fact n'a pas arrêté la phase
+    assert not any("USER_001" in m["content"] for m in model.calls[0])
+    assert any("USER_001" in m["content"] for m in model.calls[1])  # injecté au tour suivant
+
+
+def test_parse_fact_returns_draft_only_for_kind_and_data():
+    orch = _orch_empty()
+    draft = {"kind": "host", "data": {"name": "HOST_INTERNAL_001"}}
+    assert orch._parse_fact(json.dumps(draft)) == draft
+    assert orch._parse_fact('{"kind":"host"}') is None
+    assert orch._parse_fact('{"data":{"a":"b"}}') is None
+    assert orch._parse_fact('{"title":"XSS","evidence":"e"}') is None
+    assert orch._parse_fact("[1, 2]") is None
+    assert orch._parse_fact("not json") is None
+    assert orch._parse_fact("") is None
+
+
+def test_finding_wins_when_a_json_has_both_shapes():
+    both = {"title": "T", "evidence": "PLACEHOLDER_001", "kind": "note", "data": {"a": "b"}}
+    orch = _orch_with_scripted_model([json.dumps(both), "STOP"])
+    orch.run_phase("web")
+    assert len(orch.state.findings) == 1 and orch.graph.facts() == []
+
+
+def test_leaking_fact_is_degraded_and_never_reaches_the_prompt():
+    leak = '{"kind":"cred","data":{"host":"10.0.0.9"}}'
+    model = _ScriptedModel([leak, "STOP"])
+    orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+    orch.run_phase("web")  # ne lève pas, ne stoppe pas la campagne
+    assert orch.graph.facts("cred") == [] and orch.graph.facts("note")
+    assert len(model.calls) == 2
+    assert not any("10.0.0.9" in m["content"] for call in model.calls for m in call)
+
+
+def test_no_vault_still_builds_a_working_guarded_graph():
+    orch = _orch_with_scripted_model(
+        ['{"kind":"service","data":{"host":"HOST_INTERNAL_001"}}', '{"kind":"cred","data":{"h":"10.0.0.9"}}', "STOP"],
+        vault=None,
+    )
+    orch.run_phase("web")
+    assert [f.data["host"] for f in orch.graph.facts("service")] == ["HOST_INTERNAL_001"]
+    assert orch.graph.facts("cred") == []  # la garde (IP littérale) s'applique même sans vault
+
+
+def test_plain_text_still_ends_the_phase():
+    model = _ScriptedModel(["je ne sais pas quoi faire"])
+    orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+    assert orch.run_phase("web") == []
+    assert len(model.calls) == 1
+
+
+# --- Injection du graphe ------------------------------------------------------------------------
+
+
+def test_graph_message_is_structured_and_follows_the_state_summary():
+    orch = _orch_empty()
+    orch.graph.add({"kind": "host", "data": {"name": "HOST_INTERNAL_001"}}, orch._vault)
+    msgs = orch._build_messages(_web_role())
+    idx = next(i for i, m in enumerate(msgs) if m["content"].startswith(GRAPH_HEADER))
+    assert msgs[idx]["role"] == "user" and idx == 2  # system, état, puis graphe
+    assert msgs[1]["content"].startswith("Phase:")
+    assert "[host]" in msgs[idx]["content"] and "HOST_INTERNAL_001" in msgs[idx]["content"]
+
+
+def test_empty_graph_injects_no_empty_section():
+    msgs = _orch_empty()._build_messages(_web_role())
+    assert not any(GRAPH_HEADER.strip() in m["content"] for m in msgs)
+
+
+def test_high_value_facts_survive_a_crowded_graph_in_the_prompt():
+    orch = _orch_empty()
+    v = orch._vault
+    for i in range(200):
+        for kind in ("host", "service", "vuln", "note"):  # assez pour dépasser le budget de rendu
+            orch.graph.add({"kind": kind, "data": {"ref": f"REF_{kind}_{i:03d}", "pad": "p" * 250}}, v)
+    orch.graph.add({"kind": "flag", "data": {"val": "FLAG_001"}}, v)
+    orch.graph.add({"kind": "cred", "data": {"user": "USER_001", "pass": "SECRET_001"}}, v)
+    orch.graph.add({"kind": "loot", "data": {"file": "FILE_001"}}, v)
+    prompt = "\n".join(m["content"] for m in orch._build_messages(_web_role()))
+    for marker in ("FLAG_001", "USER_001", "FILE_001"):
+        assert marker in prompt
+    graph_msg = next(m["content"] for m in orch._build_messages(_web_role()) if m["content"].startswith(GRAPH_HEADER))
+    assert estimate_tokens(graph_msg) <= GRAPH_RENDER_MAX_TOKENS + estimate_tokens(GRAPH_HEADER) + 1
+    assert "tronqué" in graph_msg  # le budget a bien joué : ce sont les moins précieux qui sautent
+
+
+# --- Anti-éviction ------------------------------------------------------------------------------
+
+
+def test_contract_is_last_even_with_full_history_and_graph():
+    orch = _orch_empty()
+    for i in range(LOOP_TAIL * 3):
+        orch.state.tool_history.append({"call": {"name": "nmap", "args": {"i": i}}, "output": "o" * 9000})
+    orch.graph.add({"kind": "flag", "data": {"val": "FLAG_001"}}, orch._vault)
+    msgs = orch._build_messages(_web_role())
+    assert msgs[-1] == {"role": "user", "content": TOOL_USE_CONTRACT}
+    assert msgs[0]["role"] == "system"
+
+
+def test_contract_covers_tools_findings_facts_and_stop_words():
+    low = TOOL_USE_CONTRACT.lower()
+    assert "tool" in low
+    assert '"title"' in TOOL_USE_CONTRACT and '"evidence"' in TOOL_USE_CONTRACT
+    assert '"kind"' in TOOL_USE_CONTRACT and '"data"' in TOOL_USE_CONTRACT
+    assert "PHASE_COMPLETE" in TOOL_USE_CONTRACT and "STOP" in TOOL_USE_CONTRACT
+
+
+def test_contract_is_compact_and_fits_the_graph_margin_with_the_render():
+    # Le préflight réserve GRAPH_KB_MARGIN_TOKENS pour graphe (+ KB) ; le rendu borné, son titre
+    # et le contrat doivent y tenir (estimation ; l'estimateur sous-compte jusqu'à ~2x).
+    assert estimate_tokens(TOOL_USE_CONTRACT) <= 200
+    total = GRAPH_RENDER_MAX_TOKENS + estimate_tokens(GRAPH_HEADER) + estimate_tokens(TOOL_USE_CONTRACT)
+    assert total <= GRAPH_KB_MARGIN_TOKENS
+
+
+def test_history_tail_and_output_cut_follow_the_shared_loop_constants():
+    orch = _orch_empty()
+    for i in range(LOOP_TAIL + 5):
+        orch.state.tool_history.append({"call": {"name": "nmap", "args": {"i": i}}, "output": "z" * (LOOP_OUTPUT_CHARS + 500)})
+    msgs = orch._build_messages(_web_role())
+    calls = [m for m in msgs if m["role"] == "assistant"]
+    outputs = [m for m in msgs if m["content"].startswith("z")]
+    assert len(calls) == LOOP_TAIL and len(outputs) == LOOP_TAIL
+    assert all(len(m["content"]) == LOOP_OUTPUT_CHARS for m in outputs)
+    assert json.loads(calls[0]["content"])["args"]["i"] == 5  # les plus récents sont gardés

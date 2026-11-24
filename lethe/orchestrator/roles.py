@@ -13,6 +13,9 @@ _DEFAULT_DIR = Path(__file__).resolve().parent.parent.parent / "methodologies"
 
 _FRONT_RE = re.compile(r"\A---\s*\n(.*?\n)---\s*\n", re.DOTALL)
 
+# Rôle de la campagne v1 : unique source du nom (boucle de campagne ET préflight de contexte).
+DEFAULT_ROLE = "web"
+
 
 @dataclass(frozen=True)
 class Role:
@@ -22,6 +25,15 @@ class Role:
     system_prompt: str
     methodology: str
     phase: str
+
+    @property
+    def full_prompt(self) -> str:
+        """Prompt système de base (instruction + méthodologie), sans les leçons de campagne.
+
+        Source unique de la composition : la boucle l'utilise pour construire le message système
+        et le préflight de contexte pour mesurer ce même message.
+        """
+        return f"{self.system_prompt}\n\n{self.methodology}"
 
 
 def load_role(name: str, methodology_dir: Path | None = None) -> Role:
