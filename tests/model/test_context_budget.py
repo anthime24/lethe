@@ -21,8 +21,18 @@ def test_required_tokens_grows_with_turns():
     assert more > base
 
 
+def test_required_tokens_includes_completion_budget():
+    small = required_context_tokens("sys", [], completion_tokens=1024)
+    large = required_context_tokens("sys", [], completion_tokens=4096)
+    assert large - small == 4096 - 1024
+
+
 def test_check_budget_passes_when_fits():
     check_context_budget(required=5000, num_ctx=8192)  # no raise
+
+
+def test_check_budget_passes_at_exact_boundary():
+    check_context_budget(required=8192, num_ctx=8192)  # required == num_ctx must not raise
 
 
 def test_check_budget_refuses_and_names_numbers():

@@ -35,6 +35,7 @@ class ModelClient:
         self._model = model
         self._api_key = api_key
         self._temperature = temperature
+        self.max_tokens = max_tokens
         self._max_tokens = max_tokens
         self.num_ctx = num_ctx
         self._client = httpx.Client(
@@ -53,7 +54,7 @@ class ModelClient:
             "model": self._model,
             "messages": messages,
             "temperature": self._temperature,
-            "max_tokens": self._max_tokens,
+            "max_tokens": self.max_tokens,
         }
 
         if self.num_ctx:

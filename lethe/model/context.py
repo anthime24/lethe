@@ -67,16 +67,23 @@ def required_context_tokens(
     system_prompt: str,
     tool_schemas: list[dict],
     *,
-    result_turns: int = 6,
-    per_turn_tokens: int = 4000,
+    result_turns: int = 10,
+    per_turn_tokens: int = 1200,
     graph_kb_margin_tokens: int = 2000,
+    completion_tokens: int = 4096,
 ) -> int:
-    """Tokens minimaux à garder dans la fenêtre : prompt + outils + tours de résultats + marge."""
+    """Tokens minimaux à garder dans la fenêtre : prompt + outils + tours de résultats + marge + complétion.
+
+    Calé sur la boucle réelle (orchestrator/loop.py) : 10 derniers tours, sortie d'outil coupée à
+    4000 caractères (~1000 tokens) + petit JSON d'appel (~1200 tokens/tour). Le budget de complétion
+    (``max_tokens``) compte aussi dans ``num_ctx``.
+    """
     return (
         estimate_tokens(system_prompt)
         + estimate_tokens(json.dumps(tool_schemas))
         + result_turns * per_turn_tokens
         + graph_kb_margin_tokens
+        + completion_tokens
     )
 
 
@@ -96,6 +103,10 @@ def preflight_context(model: Any, mcp: Any, role_name: str = "web") -> int:
     """
     role = load_role(role_name)
     system_prompt = f"{role.system_prompt}\n\n{role.methodology}"
-    required = required_context_tokens(system_prompt, mcp.list_tools())
+    required = required_context_tokens(
+        system_prompt,
+        mcp.list_tools(),
+        completion_tokens=getattr(model, "max_tokens", 4096),
+    )
     check_context_budget(required, model.num_ctx)
     return required
