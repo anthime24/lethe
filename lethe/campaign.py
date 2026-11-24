@@ -13,10 +13,9 @@ from lethe.gateway.vault import Category, PrivacyVault
 from lethe.mcp.guard import ExecutionGuard
 from lethe.mcp.server import McpServer
 from lethe.memory.distill import distill
-from lethe.memory.episodic import EpisodicMemory
 from lethe.memory.longterm import LongTermMemory
 from lethe.model.client import ModelClient
-from lethe.model.context import preflight_context
+from lethe.model.context import ContextBudgetError, preflight_context
 from lethe.orchestrator.loop import CampaignState, Orchestrator
 from lethe.orchestrator.qualifier import Finding
 
@@ -62,7 +61,6 @@ def run_campaign(
     print(BANNER)
 
     vault = PrivacyVault("campaign", ttl_seconds=vault_ttl)
-    episodic = EpisodicMemory()
 
     for user, password in scope.credentials.items():
         vault.register(user, Category.USER)
@@ -94,7 +92,12 @@ def run_campaign(
     orchestrator = Orchestrator(model=model, mcp=mcp, state=state, vault=vault)
 
     # Refus franc avant tout outil : un num_ctx trop petit tronquerait silencieusement le prompt système.
-    preflight_context(model, mcp)
+    try:
+        preflight_context(model, mcp)
+    except ContextBudgetError:
+        # Le vault contient déjà les creds enregistrés : un démarrage refusé ne les laisse pas en mémoire.
+        vault.purge()
+        raise
 
     if longterm:
         lessons = longterm.search(description_tok or " ".join(tokenized_targets), limit=5)
@@ -128,7 +131,7 @@ def run_campaign(
 
     if interrupted:
         vault.purge()
-        episodic.clear()
+        orchestrator.graph.clear()
 
     return CampaignResult(
         findings=findings,

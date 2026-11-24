@@ -11,6 +11,7 @@ from pathlib import Path
 from lethe.campaign import Scope, run_campaign
 from lethe.memory.longterm import LongTermMemory
 from lethe.model.client import ModelClient
+from lethe.model.context import ContextBudgetError
 from lethe.report import build_report
 
 
@@ -27,6 +28,10 @@ def main() -> None:
     parser.add_argument("--max-iter", type=int, default=50, help="Kill-switch iterations")
     parser.add_argument("--report", default="report.md", type=Path, help="Chemin du rapport")
     parser.add_argument("--no-memory", action="store_true", help="Désactiver la mémoire longue")
+    parser.add_argument(
+        "--num-ctx", type=int, default=32768,
+        help="Fenêtre de contexte du modèle en tokens (doit couvrir prompt + outils + tours ; ~19,4k minimum)",
+    )
     parser.add_argument("--vault-ttl", type=int, default=86400, help="TTL du vault en secondes")
 
     args = parser.parse_args()
@@ -41,6 +46,7 @@ def main() -> None:
     model = ModelClient(
         base_url=args.model_url,
         model=args.model_name,
+        num_ctx=args.num_ctx,
     )
 
     longterm = None
@@ -48,13 +54,18 @@ def main() -> None:
         longterm = LongTermMemory(db_url=args.db_url)
 
     try:
-        result = run_campaign(
-            scope=scope,
-            model=model,
-            longterm=longterm,
-            vault_ttl=args.vault_ttl,
-            max_iterations=args.max_iter,
-        )
+        try:
+            result = run_campaign(
+                scope=scope,
+                model=model,
+                longterm=longterm,
+                vault_ttl=args.vault_ttl,
+                max_iterations=args.max_iter,
+            )
+        except ContextBudgetError as exc:
+            # Refus du préflight : message clair (requis vs disponible), pas de traceback.
+            print(f"Erreur : {exc}", file=sys.stderr)
+            sys.exit(2)
 
         report = build_report(result, result.vault)
         args.report.write_text(report, encoding="utf-8")

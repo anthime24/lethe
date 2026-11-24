@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests de l'assemblage campagne + rapport."""
 
+import os
+import signal
+
 import pytest
 
 from lethe.campaign import BANNER, CampaignResult, Scope, run_campaign
 from lethe.gateway.vault import Category, PrivacyVault
 from lethe.memory.longterm import LongTermMemory
 from lethe.mcp.guard import CompletedRun
+from lethe.model.context import ContextBudgetError
+from lethe.orchestrator.loop import Orchestrator
 from lethe.orchestrator.qualifier import Finding, FindingStatus, Severity
 from lethe.report import build_report
 
@@ -153,3 +158,74 @@ class TestCampaign:
         run_campaign(scope=scope, model=FactModel(), max_iterations=3, guard=FakeGuard())
         assert len(seen) == 2  # le fact n'a pas arrêté la phase
         assert not any(secret in m["content"] for call in seen for m in call)
+
+
+class TestWorkingMemoryWiring:
+    def test_campaign_passes_vault_to_orchestrator_and_has_graph(self, monkeypatch):
+        captured = {}
+
+        class Spy(Orchestrator):
+            def run_campaign(self):
+                captured["vault"] = self._vault
+                captured["has_graph"] = hasattr(self, "graph")
+                return []
+
+        monkeypatch.setattr("lethe.campaign.Orchestrator", Spy)
+        res = run_campaign(Scope(targets=["http://t.example"]), model=FakeModel(), guard=FakeGuard())
+        assert captured["vault"] is res.vault and captured["has_graph"]
+
+    def test_interrupt_purges_vault_and_clears_graph(self, monkeypatch):
+        # Ctrl+C pendant la campagne : le vault est purgé ET le graphe (mémoire de travail) vidé.
+        captured = {}
+
+        class Spy(Orchestrator):
+            def run_campaign(self):
+                captured["orch"] = self
+                self.graph.add({"kind": "note", "description": "reconnaissance en cours"}, self._vault)
+                captured["facts_before"] = len(self.graph.facts())
+                os.kill(os.getpid(), signal.SIGINT)  # handler de run_campaign : interrupted = True
+                return []
+
+        monkeypatch.setattr("lethe.campaign.Orchestrator", Spy)
+        res = run_campaign(Scope(targets=["http://t.example"]), model=FakeModel(), guard=FakeGuard())
+        assert captured["facts_before"] == 1
+        assert captured["orch"].graph.facts() == []
+        assert res.vault.is_expired()
+
+    def test_no_interrupt_keeps_vault_and_graph(self, monkeypatch):
+        captured = {}
+
+        class Spy(Orchestrator):
+            def run_campaign(self):
+                captured["orch"] = self
+                self.graph.add({"kind": "note", "description": "reconnaissance en cours"}, self._vault)
+                return []
+
+        monkeypatch.setattr("lethe.campaign.Orchestrator", Spy)
+        res = run_campaign(Scope(targets=["http://t.example"]), model=FakeModel(), guard=FakeGuard())
+        assert len(captured["orch"].graph.facts()) == 1
+        assert not res.vault.is_expired()
+
+
+class TestPreflightRefusal:
+    def test_too_small_num_ctx_raises_and_purges_vault(self, monkeypatch):
+        # Le vault contient déjà les creds enregistrés au moment du préflight : un refus de
+        # démarrer ne doit pas les laisser en mémoire.
+        created: list[PrivacyVault] = []
+
+        class SpyVault(PrivacyVault):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                created.append(self)
+
+        monkeypatch.setattr("lethe.campaign.PrivacyVault", SpyVault)
+
+        class TinyModel(FakeModel):
+            num_ctx = 1024
+
+        scope = Scope(targets=["http://10.0.0.5:3000"], credentials={"admin": "zorgblatt"})
+        with pytest.raises(ContextBudgetError, match="num_ctx trop petit"):
+            run_campaign(scope=scope, model=TinyModel(), guard=FakeGuard())
+
+        assert len(created) == 1
+        assert created[0].is_expired()
