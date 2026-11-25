@@ -1,0 +1,12 @@
+{
+  "id": "kb010",
+  "title": "Cross-Site Scripting (XSS)",
+  "description": "Unescaped user input rendered into a page lets an attacker run script in a victim's browser session.",
+  "detail": "XSS comes in three shapes: reflected (input echoed straight back in the response), stored (input persisted and served to other users), and DOM-based (a client-side sink writes input into the page without encoding). Recognize it by injecting a harmless marker and checking whether it lands inside HTML, an attribute, or a script context without encoding; the context decides the required escaping. A benign proof such as a scripted dialog is enough to demonstrate execution. Defenses: context-aware output encoding, a strict Content-Security-Policy, and framework auto-escaping left enabled.",
+  "commands": [
+    "nuclei -u TARGET -tags xss",
+    "dalfox url TARGET"
+  ],
+  "tags": ["web", "xss", "client-side", "injection", "owasp-a03"],
+  "source": "OWASP WSTG (Testing for Cross Site Scripting); CWE-79"
+}

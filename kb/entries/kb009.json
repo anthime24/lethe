@@ -1,0 +1,12 @@
+{
+  "id": "kb009",
+  "title": "Server-Side Request Forgery (SSRF)",
+  "description": "An application that fetches a URL supplied by the user can be coerced into making requests to internal services it should never reach.",
+  "detail": "SSRF appears wherever the server follows a user-controlled address: webhooks, URL preview, PDF or image fetchers, and import-by-URL features. The attacker redirects the request inward toward internal-only services, management ports, or a cloud instance metadata endpoint to harvest credentials. Recognize candidates by any parameter holding an address or host, and confirm with an out-of-band listener you control rather than guessing internal names. Blind variants leak only via timing or the callback. Defenses: allow-list destinations, resolve and pin addresses, block link-local and private ranges, and disable unused URL schemes.",
+  "commands": [
+    "nuclei -u TARGET -tags ssrf",
+    "ffuf -u TARGET -w params-list.txt -d 'url=OOB-LISTENER'"
+  ],
+  "tags": ["web", "ssrf", "cloud", "metadata", "owasp-a10"],
+  "source": "OWASP WSTG (Testing for Server-Side Request Forgery); CWE-918"
+}

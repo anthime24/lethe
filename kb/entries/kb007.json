@@ -1,0 +1,12 @@
+{
+  "id": "kb007",
+  "title": "Content Discovery and Directory Brute-Forcing",
+  "description": "Guessing unlinked paths, backup files, and admin endpoints expands the attack surface beyond what the application links to.",
+  "detail": "Crawlers only see linked content; discovery finds the rest by requesting candidate paths from curated word-lists and reading the status and length of each response. Look for administrative panels, API routes, version-control or editor backup artifacts, and stray configuration left in the web root. Tune by extension to match the stack (server-side script suffixes, archive suffixes) and filter noise by response size and code so soft-404 pages do not drown real hits. Rate-limit to stay within engagement rules. Defenses: remove backups and dev artifacts, return uniform not-found responses, and gate admin routes.",
+  "commands": [
+    "ffuf -u TARGET/FUZZ -w content-words.txt -mc 200,204,301,302,401,403",
+    "feroxbuster -u TARGET -x php,bak,zip -w content-words.txt"
+  ],
+  "tags": ["web", "content-discovery", "fuzzing", "enumeration", "ffuf"],
+  "source": "OWASP WSTG (Review Old Backup and Unreferenced Files); PTES"
+}

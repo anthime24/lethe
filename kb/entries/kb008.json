@@ -1,0 +1,12 @@
+{
+  "id": "kb008",
+  "title": "Authentication Weaknesses and Default Credentials",
+  "description": "Weak, reused, or shipped-default credentials and flawed login logic let an attacker authenticate as a legitimate user.",
+  "detail": "Authentication testing covers shipped default accounts on appliances and admin consoles, weak password policy, username enumeration via differing error messages or timing, missing lockout enabling credential stuffing, and broken session or reset flows. Begin with vendor default pairs for the identified product, then measured guessing against a small high-probability list while respecting lockout and engagement limits. Treat any valid pair as sensitive and store it only through the privacy gateway. Defenses: force credential change on first use, enforce rate-limiting and MFA, and return uniform login errors.",
+  "commands": [
+    "hydra -L users-list.txt -P pass-list.txt TARGET http-post-form",
+    "nuclei -u TARGET -tags default-login"
+  ],
+  "tags": ["web", "authentication", "default-credentials", "brute-force", "owasp-a07"],
+  "source": "OWASP WSTG (Testing for Default Credentials / Weak Lockout); CWE-287, CWE-798"
+}

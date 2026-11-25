@@ -1,0 +1,13 @@
+{
+  "id": "kb002",
+  "title": "Web Recon and Technology Fingerprinting",
+  "description": "First-pass mapping of a web target: live ports, server and framework banners, response headers, and the technology stack that scopes every later test.",
+  "detail": "Reconnaissance builds the attack surface before any exploitation. Enumerate open ports and service versions, then fingerprint the web tier: server banner, framework and language hints in headers and cookies, redirect chains, TLS certificate metadata, and error-page signatures. Note the stack because it decides which weakness classes are plausible (middleware CVEs, template engines, deserialization formats). Keep findings structured so later keyword lookups map cleanly onto a technique class. Passive sources and a single authenticated crawl usually reveal more structure than aggressive scanning.",
+  "commands": [
+    "nmap -sV -p- -T4 TARGET",
+    "whatweb TARGET",
+    "httpx -title -tech-detect -status-code -u TARGET"
+  ],
+  "tags": ["web", "recon", "fingerprint", "enumeration", "nmap"],
+  "source": "OWASP WSTG (Information Gathering); PTES"
+}

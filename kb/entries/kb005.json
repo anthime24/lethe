@@ -1,0 +1,12 @@
+{
+  "id": "kb005",
+  "title": "Command Injection and Remote Code Execution",
+  "description": "When user input reaches a shell, an interpreter, or an unsafe upload handler, an attacker can run arbitrary commands on the server.",
+  "detail": "OS command injection occurs when input is passed to a system shell without strict separation of command and data; recognize it by appending a shell metacharacter and observing a side effect such as a time delay or an out-of-band callback. Related RCE paths include unrestricted file upload (planting an executable server-side script), server-side template injection, and unsafe eval of input. Prefer blind, low-impact confirmation (a delay or a DNS lookup you control) over destructive proof. Defenses: avoid shells entirely, use parameterized APIs, validate upload type and storage, and drop execute permission on upload directories.",
+  "commands": [
+    "nuclei -u TARGET -tags rce,injection",
+    "interactsh-client"
+  ],
+  "tags": ["web", "rce", "command-injection", "upload", "owasp-a03"],
+  "source": "OWASP WSTG (Testing for Command Injection); CWE-78, CWE-434"
+}

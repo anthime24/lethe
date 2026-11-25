@@ -1,0 +1,12 @@
+{
+  "id": "kb001",
+  "title": "SQL Injection (SQLi)",
+  "description": "User input concatenated into a SQL query lets an attacker alter the query's logic, read or modify data, and sometimes reach the host.",
+  "detail": "SQLi happens when untrusted input reaches a SQL statement without parameterization. Recognize it from error strings that echo SQL syntax, boolean differences between a true and a false condition, and time delays induced by a sleep function (blind/time-based). Classes include in-band (error-based, UNION-based), blind boolean, blind time-based, and out-of-band. Confirm with a single-quote probe that breaks a string context, then a logically-neutral condition that must not change the response. The durable fix is parameterized queries or prepared statements plus least-privilege database accounts; input filtering alone is not reliable.",
+  "commands": [
+    "sqlmap -u TARGET --batch --crawl=1",
+    "sqlmap -u TARGET --batch --dbs --technique=BEUST"
+  ],
+  "tags": ["web", "injection", "sqli", "database", "owasp-a03"],
+  "source": "OWASP WSTG (Testing for SQL Injection); CWE-89"
+}

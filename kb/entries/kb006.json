@@ -1,0 +1,12 @@
+{
+  "id": "kb006",
+  "title": "Insecure Deserialization",
+  "description": "An application that rebuilds objects from untrusted serialized data can be driven to instantiate attacker-chosen types, leading to tampering or remote code execution.",
+  "detail": "Deserialization flaws arise when serialized objects cross a trust boundary and are reconstructed without integrity checks. Recognize serialized blobs by their format markers: a leading rO0AB token for Java (base64), a PHP object string beginning with O: and a field count, a Python pickle opcode stream, or a type hint inside JSON. Impact ranges from logic tampering to RCE via gadget chains already present on the classpath. Confirm conservatively (a benign type or a controlled callback) rather than firing a full chain. Defenses: avoid native deserialization of untrusted input, prefer data-only formats with strict schemas, and add integrity signing.",
+  "commands": [
+    "nuclei -u TARGET -tags deserialization",
+    "ysoserial-list-gadgets"
+  ],
+  "tags": ["web", "deserialization", "rce", "java", "owasp-a08"],
+  "source": "OWASP WSTG (Testing for Object Deserialization); CWE-502"
+}

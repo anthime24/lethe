@@ -1,0 +1,12 @@
+{
+  "id": "kb004",
+  "title": "Local File Inclusion and Path Traversal",
+  "description": "A parameter that names a file on the server lets an attacker escape the intended directory and read files outside the web root.",
+  "detail": "Path traversal appears wherever user input selects a file path. Recognize it from parameters carrying file names or extensions and from responses that change when the path is manipulated. The canonical probe walks up the directory tree with repeated parent references before naming a well-known readable file (the UNIX user list, or boot.ini on Windows). On PHP stacks, wrapper schemes can turn file read into source disclosure or, combined with log poisoning or an upload, into code execution. Defenses: canonicalize and validate against an allow-list, never pass user input straight to a file API.",
+  "commands": [
+    "ffuf -u TARGET?file=FUZZ -w traversal-list.txt -mr root:",
+    "curl -s 'TARGET?page=../../../../etc/passwd'"
+  ],
+  "tags": ["web", "lfi", "path-traversal", "file-read", "owasp-a01"],
+  "source": "OWASP WSTG (Testing Directory Traversal / File Include); CWE-22"
+}

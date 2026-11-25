@@ -1,0 +1,12 @@
+{
+  "id": "kb003",
+  "title": "Known-CVE and Middleware Vulnerability Scanning",
+  "description": "Match the fingerprinted server, framework, and middleware versions against public vulnerability data to surface known, often unauthenticated, weaknesses.",
+  "detail": "Many real findings are simply outdated components with a published CVE. Once recon names the stack, cross-reference each version against vulnerability feeds and template scanners that encode known issues as signatures. Prioritize unauthenticated remote weaknesses in edge middleware (reverse proxies, application servers, admin consoles, management endpoints). Treat scanner output as leads, not proof: confirm the version is truly affected and the feature is reachable before claiming impact. Patch currency and removing unused components are the primary defenses.",
+  "commands": [
+    "nuclei -u TARGET -tags cve,misconfig -severity high,critical",
+    "nmap -sV --script vulners TARGET"
+  ],
+  "tags": ["web", "cve", "middleware", "scanning", "nuclei"],
+  "source": "OWASP WSTG; NVD/CVE program; vendor advisories"
+}
