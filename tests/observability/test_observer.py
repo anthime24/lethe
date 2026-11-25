@@ -192,3 +192,69 @@ def test_console_survives_non_utf8_stream():
     obs.emit(Event.now("campaign_end", phase="web", iteration=1, duration_s=1))  # ne lève pas
     buf.flush()
     assert b"httpx" in buf.buffer.getvalue()
+
+
+# --- FanoutObserver résilient : un sink cassé dégrade, ne tue jamais la campagne ---------------
+
+
+class _Broken:
+    """Sink dont emit ET close lèvent (disque plein, flux fermé...)."""
+
+    def emit(self, event):
+        raise OSError("disk full")
+
+    def close(self):
+        raise OSError("already gone")
+
+
+def test_fanout_emit_survives_a_failing_sink_and_still_feeds_the_others(capsys):
+    before, after = RecordingObserver(), RecordingObserver()
+    fan = FanoutObserver([before, _Broken(), after])
+    e1 = Event.now("phase_start", phase="web", iteration=0)
+    e2 = Event.now("phase_end", phase="web", iteration=1, reason="stop")
+    fan.emit(e1)  # ne lève pas
+    fan.emit(e2)
+    assert before.events == [e1, e2] and after.events == [e1, e2]  # le sink APRÈS le cassé reçoit tout
+    # La dégradation est signalée (stderr), une seule fois par sink : pas de spam par événement.
+    err = capsys.readouterr().err
+    assert err.count("_Broken") == 1 and "disk full" in err
+
+
+def test_fanout_close_closes_every_sink_even_when_one_fails():
+    class Closing:
+        closed = False
+
+        def emit(self, event):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    c1, c2 = Closing(), Closing()
+    FanoutObserver([c1, _Broken(), c2]).close()  # ne lève pas
+    assert c1.closed and c2.closed
+
+
+def test_fanout_does_not_swallow_keyboard_interrupt():
+    class Interrupting:
+        def emit(self, event):
+            raise KeyboardInterrupt
+
+        def close(self):
+            pass
+
+    import pytest
+
+    with pytest.raises(KeyboardInterrupt):
+        FanoutObserver([Interrupting()]).emit(Event.now("phase_start", phase="web", iteration=0))
+
+
+def test_fanout_with_a_dead_jsonl_file_keeps_the_campaign_alive(tmp_path):
+    # Cas réel : le fichier JSONL est fermé sous les pieds du sink (ValueError à l'écriture).
+    path = tmp_path / "e.jsonl"
+    jsonl, rec = JsonlObserver(path), RecordingObserver()
+    fan = FanoutObserver([jsonl, rec])
+    jsonl.close()
+    fan.emit(Event.now("phase_start", phase="web", iteration=0))
+    fan.close()
+    assert len(rec.events) == 1

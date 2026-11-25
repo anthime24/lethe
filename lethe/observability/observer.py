@@ -60,16 +60,43 @@ class JsonlObserver:
 
 
 class FanoutObserver:
+    """Relaie chaque événement à plusieurs sinks, sans qu'aucun ne puisse faire échouer les autres.
+
+    Un sink cassé (disque plein, flux fermé...) dégrade l'observabilité, jamais la campagne : son
+    exception est absorbée (seul `Exception`, pas `KeyboardInterrupt`) et signalée UNE fois sur
+    stderr ; les autres sinks reçoivent l'événement et sont tous fermés.
+    """
+
     def __init__(self, observers: list[Observer]) -> None:
         self._observers = list(observers)
+        self._warned: set[int] = set()  # indices des sinks déjà signalés (pas de spam par événement)
+
+    def _degraded(self, index: int, obs: Observer, action: str, exc: Exception) -> None:
+        if index in self._warned:
+            return
+        self._warned.add(index)
+        try:
+            print(
+                f"[observabilité] sink {type(obs).__name__} en échec ({action}) : {exc!r} "
+                "— ignoré, la campagne continue",
+                file=sys.stderr,
+            )
+        except Exception:  # stderr lui-même cassé : on se tait plutôt que de tuer la campagne
+            pass
 
     def emit(self, event: Event) -> None:
-        for obs in self._observers:
-            obs.emit(event)
+        for i, obs in enumerate(self._observers):
+            try:
+                obs.emit(event)
+            except Exception as exc:
+                self._degraded(i, obs, "emit", exc)
 
     def close(self) -> None:
-        for obs in self._observers:
-            obs.close()
+        for i, obs in enumerate(self._observers):
+            try:
+                obs.close()
+            except Exception as exc:
+                self._degraded(i, obs, "close", exc)
 
 
 def _one_line(value: Any, limit: int = 200) -> str:

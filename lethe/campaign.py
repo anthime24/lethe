@@ -16,7 +16,9 @@ from lethe.memory.distill import distill
 from lethe.memory.knowledge import KnowledgeBase
 from lethe.memory.longterm import LongTermMemory
 from lethe.model.client import ModelClient
-from lethe.model.context import preflight_context
+from lethe.model.context import ContextBudgetError, preflight_context
+from lethe.observability.events import Event
+from lethe.observability.observer import NullObserver, Observer
 from lethe.orchestrator.loop import CampaignState, Orchestrator
 from lethe.orchestrator.qualifier import Finding
 
@@ -57,9 +59,15 @@ def run_campaign(
     vault_ttl: int = 86400,
     max_iterations: int = 50,
     guard: ExecutionGuard | None = None,
+    observer: Observer | None = None,
 ) -> CampaignResult:
-    """Exécute une campagne de pentest autonome complète."""
+    """Exécute une campagne de pentest autonome complète.
+
+    ``observer`` reçoit les événements d'observabilité (opt-in : sans lui, ``NullObserver``). Son
+    cycle de vie appartient à l'appelant : ``run_campaign`` ne le ferme jamais.
+    """
     print(BANNER)
+    obs = observer or NullObserver()
 
     vault = PrivacyVault("campaign", ttl_seconds=vault_ttl)
 
@@ -96,10 +104,15 @@ def run_campaign(
             max_iterations=max_iterations,
         )
 
-        orchestrator = Orchestrator(model=model, mcp=mcp, state=state, vault=vault)
+        orchestrator = Orchestrator(model=model, mcp=mcp, state=state, vault=vault, observer=obs)
 
         # Refus franc avant tout outil : un num_ctx trop petit tronquerait silencieusement le prompt système.
-        preflight_context(model, mcp)
+        # L'événement `refused` est émis AVANT que l'exception ne se propage (le finally purge le vault).
+        try:
+            preflight_context(model, mcp)
+        except ContextBudgetError as exc:
+            obs.emit(Event.now("refused", state.current_phase, state.iteration, message=str(exc)))
+            raise
 
         if longterm:
             lessons = longterm.search(description_tok or " ".join(tokenized_targets), limit=5)
@@ -130,6 +143,13 @@ def run_campaign(
         lessons_rejected = 0
         if longterm and findings and not interrupted:
             lessons_distilled, lessons_rejected = distill(findings, vault, longterm)
+
+        # Émis avant ``keep_vault = True`` : si l'observer lève, le ``finally`` purge encore le vault.
+        # La phase/itération portent l'état final ; ``duration_s`` ne vit qu'ici (durée mesurée ci-dessus).
+        obs.emit(Event.now(
+            "campaign_end", state.current_phase, state.iteration,
+            findings=len(findings), duration_s=round(duration),
+        ))
 
         if interrupted:
             # Le vault est purgé par le ``finally`` (keep_vault reste False) ; le graphe est vidé ici.

@@ -12,6 +12,7 @@ from lethe.campaign import Scope, run_campaign
 from lethe.memory.longterm import LongTermMemory
 from lethe.model.client import ModelClient
 from lethe.model.context import ContextBudgetError
+from lethe.observability.observer import ConsoleObserver, FanoutObserver, JsonlObserver, Observer
 from lethe.report import build_report
 
 
@@ -33,8 +34,21 @@ def main() -> None:
         help="Fenêtre de contexte du modèle en tokens (doit couvrir prompt + outils + tours ; ~19,4k minimum)",
     )
     parser.add_argument("--vault-ttl", type=int, default=86400, help="TTL du vault en secondes")
+    parser.add_argument(
+        "--quiet", action="store_true",
+        help="Ne pas afficher le flux d'événements en direct (le journal JSONL est conservé)",
+    )
+    parser.add_argument(
+        "--verbose", "-v", action="store_true",
+        help="Flux en direct détaillé : extraits des sorties d'outils (placeholders uniquement)",
+    )
+    parser.add_argument(
+        "--events", type=Path, default=None,
+        help="Journal d'événements JSONL (défaut : le rapport avec le suffixe .events.jsonl)",
+    )
 
     args = parser.parse_args()
+    events_path: Path = args.events or args.report.with_suffix(".events.jsonl")
 
     scope_data = json.loads(args.scope.read_text())
     scope = Scope(
@@ -53,7 +67,18 @@ def main() -> None:
     if not args.no_memory:
         longterm = LongTermMemory(db_url=args.db_url)
 
+    observer: Observer | None = None
     try:
+        # Le journal est ouvert avant la campagne : un chemin inutilisable échoue tout de suite,
+        # pas après des heures de travail. Le CLI possède l'observer et le ferme dans le finally.
+        sinks: list[Observer] = []
+        if not args.quiet:
+            sinks.append(ConsoleObserver(
+                verbose=args.verbose, events_path=events_path, report_path=args.report,
+            ))
+        sinks.append(JsonlObserver(events_path))
+        observer = FanoutObserver(sinks)
+
         try:
             result = run_campaign(
                 scope=scope,
@@ -61,6 +86,7 @@ def main() -> None:
                 longterm=longterm,
                 vault_ttl=args.vault_ttl,
                 max_iterations=args.max_iter,
+                observer=observer,
             )
         except ContextBudgetError as exc:
             # Refus du préflight : message clair (requis vs disponible), pas de traceback.
@@ -77,6 +103,8 @@ def main() -> None:
         model.close()
         if longterm:
             longterm.close()
+        if observer is not None:
+            observer.close()
 
 
 if __name__ == "__main__":
