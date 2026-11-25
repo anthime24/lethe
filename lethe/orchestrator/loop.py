@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
+from lethe.gateway.tokenizer import detect
 from lethe.gateway.vault import PrivacyVault
 from lethe.memory.factgraph import FactGraph
 from lethe.model.context import GRAPH_RENDER_MAX_TOKENS, LOOP_OUTPUT_CHARS, LOOP_TAIL
@@ -40,6 +42,39 @@ _PHASE_COMPLETE_RE = re.compile(r"\bPHASE_COMPLETE\b")
 
 # Longueur maximale (caractères) des extraits de sortie/contenu portés par les événements.
 _EVENT_SNIPPET_CHARS = 200
+
+# Marqueur substitué à toute valeur sensible détectée dans un événement.
+_REDACTED = "\u27e8redacted\u27e9"
+
+
+def _redact(value: Any) -> Any:
+    """Copie de ``value`` où toute valeur que ``detect()`` repère est remplacée par ``_REDACTED``.
+
+    Frontière de confidentialité des événements : le modèle ne détient que des placeholders, mais
+    ce qu'il écrit (arguments d'outil, titre de finding, contenu non parsé) est émis tel quel et un
+    modèle qui hallucine ou subit une injection peut y glisser un littéral. Les placeholders
+    (``URL_001``) ne sont pas des détections et passent intacts. ``str`` -> masquée ; ``dict``
+    (clés ``str`` comprises, elles aussi écrites par le modèle) / ``list`` / ``tuple`` -> récursif
+    (un tuple devient une liste, JSON-plain) ; le reste (int/bool/None) est rendu tel quel.
+    """
+    if isinstance(value, str):
+        out: list[str] = []
+        pos = 0
+        for det in sorted(detect(value), key=lambda d: (d.start, d.end)):
+            if det.start < pos:  # chevauchement : déjà masqué
+                continue
+            out.append(value[pos:det.start])
+            out.append(_REDACTED)
+            pos = det.end
+        if not out:
+            return value
+        out.append(value[pos:])
+        return "".join(out)
+    if isinstance(value, dict):
+        return {_redact(k): _redact(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact(v) for v in value]
+    return value
 
 
 @dataclass
@@ -84,9 +119,13 @@ class Orchestrator:
         ``data`` doit rester JSON-plain (str/int/bool/list/dict) : le sink JSONL sérialise sans
         ``default=str``. ``kind`` est réservé au type d'événement (le type d'un fact se range sous
         ``fact_kind``).
+
+        Toutes les valeurs passent par ``_redact`` avant l'émission : un événement est detect()-propre
+        par construction, y compris face à un modèle qui écrit un littéral. Seul l'événement est
+        expurgé ; l'état de la campagne et les appels MCP gardent les valeurs d'origine.
         """
         self._observer.emit(
-            Event.now(kind, self.state.current_phase, self.state.iteration, **data)
+            Event.now(kind, self.state.current_phase, self.state.iteration, **_redact(data))
         )
 
     def _build_messages(self, role: Role) -> list[dict]:

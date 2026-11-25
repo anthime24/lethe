@@ -8,8 +8,9 @@ d'événements, la distinction des raisons de fin de phase (``phase_end.reason``
 
 import json
 
+from lethe.gateway.tokenizer import detect
 from lethe.observability.observer import RecordingObserver
-from lethe.orchestrator.loop import CampaignState, Orchestrator
+from lethe.orchestrator.loop import CampaignState, Orchestrator, _redact
 
 # --- Doubles -----------------------------------------------------------------------------------
 
@@ -308,3 +309,80 @@ def test_run_campaign_still_works_with_observer():
     orch = _orch(obs, ["PHASE_COMPLETE"])
     assert orch.run_campaign() == []
     assert _kinds(obs)[0] == "phase_start" and _kinds(obs)[-1] == "phase_end"
+
+
+# --- Redaction à la frontière d'émission : tout événement est detect()-propre ------------------
+#
+# Le modèle ne détient que des placeholders, mais ce qu'il écrit (arguments d'outil, titre de
+# finding, contenu non parsé) est émis tel quel. Un modèle qui hallucine (ou qu'on injecte) peut y
+# mettre un littéral ; ``_emit`` le masque donc avant qu'il n'atteigne un sink. Seul l'événement
+# est expurgé : le flux de contrôle (appel MCP, état, graphe) voit toujours la valeur d'origine.
+
+_MARK = "\u27e8redacted\u27e9"
+
+
+def test_tool_call_args_literal_is_redacted_but_placeholder_survives_and_mcp_sees_original():
+    obs = RecordingObserver()
+    mcp = _ScriptedMcp()
+    orch = _orch(
+        obs,
+        [_tool("httpx", {"target": "http://10.0.0.5", "flags": "URL_001"}), "PHASE_COMPLETE"],
+        mcp=mcp,
+    )
+    orch.run_phase("web")
+    call = [e for e in obs.events if e.kind == "tool_call"][0]
+    assert call.data["args"] == {"target": _MARK, "flags": "URL_001"}  # placeholder intact
+    assert "10.0.0.5" not in json.dumps(call.as_dict())
+    # L'exécution, elle, n'est pas altérée : le MCP reçoit l'argument d'origine.
+    assert mcp.calls == [("httpx", {"target": "http://10.0.0.5", "flags": "URL_001"})]
+    assert orch.state.tool_history[0]["call"]["args"]["target"] == "http://10.0.0.5"
+
+
+def test_finding_title_literal_is_redacted_but_stored_finding_is_unchanged():
+    obs = RecordingObserver()
+    finding_json = json.dumps(
+        {"title": "Fuite du compte admin@corp.local sur URL_001", "evidence": "GET URL_001 -> 200",
+         "status": "confirmed", "severity": "high"}
+    )
+    orch = _orch(obs, [finding_json, "PHASE_COMPLETE"])
+    findings = orch.run_phase("web")
+    ev = [e for e in obs.events if e.kind == "finding"][0]
+    assert ev.data["title"] == f"Fuite du compte {_MARK} sur URL_001"
+    assert "corp.local" not in json.dumps(ev.as_dict())
+    assert findings[0].title == "Fuite du compte admin@corp.local sur URL_001"  # état intact
+
+
+def test_unparsed_phase_end_snippet_literal_is_redacted():
+    obs = RecordingObserver()
+    orch = _orch(obs, ["je pense que la cible est 192.168.1.9 et URL_001"])
+    orch.run_phase("web")
+    pe = _last(obs, "phase_end")
+    assert pe.data["reason"] == "unparsed_content"
+    assert _MARK in pe.data["snippet"] and "192.168.1.9" not in pe.data["snippet"]
+    assert "URL_001" in pe.data["snippet"]
+
+
+def test_every_emitted_event_is_detect_clean_under_a_hallucinating_model():
+    obs = RecordingObserver()
+    finding_json = json.dumps(
+        {"title": "XSS sur https://juice-shop.com/rest", "evidence": "GET URL_001 payload reflected",
+         "status": "confirmed", "severity": "high"}
+    )
+    orch = _orch(
+        obs,
+        [_tool("httpx", {"target": "https://juice-shop.com"}), finding_json, "scan de 10.0.0.5 fini"],
+    )
+    orch.run_phase("web")
+    blob = json.dumps([e.as_dict() for e in obs.events], ensure_ascii=False)
+    assert "juice-shop" not in blob and "10.0.0.5" not in blob
+    assert detect(blob) == []
+    assert detect("https://juice-shop.com") != []  # contrôle négatif : le détecteur mord
+
+
+def test_redact_helper_handles_nested_values_and_passes_other_types_through():
+    assert _redact("rien a voir ici URL_001 CRED_002") == "rien a voir ici URL_001 CRED_002"
+    assert _redact("a 10.0.0.5 b 10.0.0.6 c") == f"a {_MARK} b {_MARK} c"
+    nested = {"k": ["x 10.0.0.5", {"deep": "http://10.0.0.5/y"}], "n": 3, "b": True, "z": None}
+    assert _redact(nested) == {"k": [f"x {_MARK}", {"deep": _MARK}], "n": 3, "b": True, "z": None}
+    assert _redact(("a@corp.local",)) == [_MARK]  # tuple -> liste (JSON-plain)
+    assert _redact({"http://10.0.0.5": "v"}) == {_MARK: "v"}  # une clé écrite par le modèle aussi

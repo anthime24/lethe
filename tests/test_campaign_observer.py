@@ -225,11 +225,24 @@ def test_jsonl_has_no_real_value_adversarial(tmp_path, monkeypatch):
     assert detect("http://10.0.0.5/x") != []
 
 
-def test_leak_detector_bites_on_the_real_jsonl_pipeline(tmp_path, monkeypatch):
-    # Contrôle négatif de bout en bout : une sortie d'outil qui contiendrait une vraie valeur
-    # (ce que l'assainissement du MCP est censé empêcher en amont) atterrit telle quelle dans le
-    # JSONL -- et c'est bien `detect()` qui la voit. Prouve que l'assertion anti-fuite ci-dessus
-    # n'est pas tautologique : le sink ne filtre rien lui-même, la garde est en amont.
+def test_leaky_tool_output_is_scrubbed_by_the_emit_redaction(tmp_path, monkeypatch):
+    # Défense en profondeur : même si une sortie d'outil contenait une vraie valeur (ce que
+    # l'assainissement du MCP est censé empêcher en amont), la redaction à l'émission la masque
+    # avant le sink JSONL. Le journal reste detect()-propre.
+    p = tmp_path / "leaky.jsonl"
+    _run_scripted_campaign_writing_jsonl(
+        p, monkeypatch, tool_outputs=["server at http://10.0.0.5/x answered"]
+    )
+    blob = p.read_text(encoding="utf-8")
+    assert "10.0.0.5" not in blob and detect(blob) == []
+    assert "server at \u27e8redacted\u27e9 answered" in blob  # non vacueux : masqué, pas supprimé
+
+
+def test_leak_detector_bites_when_the_redaction_is_bypassed(tmp_path, monkeypatch):
+    # Contrôle négatif de bout en bout : avec la redaction neutralisée, une vraie valeur atterrit
+    # telle quelle dans le JSONL (le sink ne filtre rien lui-même) et c'est bien `detect()` qui la
+    # voit. Prouve que l'assertion anti-fuite ci-dessus n'est pas tautologique.
+    monkeypatch.setattr("lethe.orchestrator.loop._redact", lambda value: value)
     p = tmp_path / "leaky.jsonl"
     _run_scripted_campaign_writing_jsonl(
         p, monkeypatch, tool_outputs=["server at http://10.0.0.5/x answered"]
@@ -269,6 +282,59 @@ def test_jsonl_has_no_real_value_through_the_real_mcp_sanitizer(tmp_path):
     rows = [json.loads(line) for line in _jsonl_lines(p)]
     result = next(r for r in rows if r["kind"] == "tool_result")
     assert result["exit_code"] == 0 and "URL_" in result["output_snippet"]
+
+
+def test_jsonl_is_detect_clean_even_when_the_model_hallucinates_literals(tmp_path, monkeypatch):
+    # Garantie §6.4 de bout en bout face à un modèle qui écrit de VRAIES valeurs (hallucination
+    # ou injection) dans un argument d'outil, un titre de finding ou un contenu non parsé : la
+    # redaction à la frontière d'émission les masque avant le sink JSONL.
+    p = tmp_path / "e.jsonl"
+    finding = json.dumps(
+        {"title": "Fuite admin@corp.local sur https://juice-shop.com", "evidence": "GET URL_001 -> 200"}
+    )
+    script = [
+        {"name": "httpx", "args": {"target": "https://juice-shop.com", "flags": "URL_001"}},
+        finding,
+        "terminé, la cible 10.0.0.5 est faible",
+    ]
+    mcp = _ScriptedMcp(["URL_001 [200]"])
+    _patch_mcp(monkeypatch, mcp)
+    sink = JsonlObserver(p)
+    try:
+        run_campaign(_SCOPE, model=_StubModel(script), observer=sink)
+    finally:
+        sink.close()
+    blob = p.read_text(encoding="utf-8")
+
+    assert detect(blob) == []  # aucune vraie valeur, même écrite par le modèle
+    assert "juice-shop" not in blob and "corp.local" not in blob and "10.0.0.5" not in blob
+    # Non vacueux : les événements sont là, le marqueur aussi, et le placeholder est intact.
+    assert "\u27e8redacted\u27e9" in blob and "URL_001" in blob
+    assert '"kind": "finding"' in blob and '"kind": "campaign_end"' in blob
+    # Contrôle négatif conservé : le détecteur mord sur une vraie valeur.
+    assert detect("http://10.0.0.5/x") != []
+    # Le flux de contrôle n'a pas été altéré : le MCP a reçu l'argument d'origine.
+    assert mcp.calls[0][1]["target"] == "https://juice-shop.com"
+
+
+def test_jsonl_is_detect_clean_when_the_real_mcp_rejects_a_hallucinated_target(tmp_path):
+    # Même scénario avec le VRAI McpServer : la cible inventée est refusée (placeholder inconnu),
+    # et le journal reste detect()-propre.
+    p = tmp_path / "e.jsonl"
+    scope = Scope(targets=["http://10.0.0.5:3000"])
+    sink = JsonlObserver(p)
+    try:
+        run_campaign(
+            scope,
+            model=_StubModel([_httpx("http://10.0.0.5:3000"), "PHASE_COMPLETE"]),
+            guard=_FakeGuard(),
+            observer=sink,
+        )
+    finally:
+        sink.close()
+    blob = p.read_text(encoding="utf-8")
+    assert "10.0.0.5" not in blob and detect(blob) == []
+    assert '"kind": "tool_call"' in blob  # l'appel est bien journalisé, expurgé
 
 
 # --- Durabilité : un crash en cours de campagne laisse un JSONL valide ---------------------------
