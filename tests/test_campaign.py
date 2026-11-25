@@ -229,3 +229,64 @@ class TestPreflightRefusal:
 
         assert len(created) == 1
         assert created[0].is_expired()
+
+
+class TestAbnormalExitPurge:
+    def test_exception_from_orchestrator_purges_vault_and_restores_sigint(self, monkeypatch):
+        # Une erreur modèle/transport (autre que SIGINT ou préflight) ne doit pas laisser les creds
+        # du scope en clair dans le vault jusqu'au TTL : purge avant la propagation de l'exception.
+        created: list[PrivacyVault] = []
+
+        class SpyVault(PrivacyVault):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                created.append(self)
+
+        class Boom(Orchestrator):
+            def run_campaign(self):
+                raise RuntimeError("transport down")
+
+        monkeypatch.setattr("lethe.campaign.PrivacyVault", SpyVault)
+        monkeypatch.setattr("lethe.campaign.Orchestrator", Boom)
+        handler_before = signal.getsignal(signal.SIGINT)
+
+        scope = Scope(targets=["http://10.0.0.5:3000"], credentials={"admin": "zorgblatt"})
+        with pytest.raises(RuntimeError, match="transport down"):
+            run_campaign(scope=scope, model=FakeModel(), guard=FakeGuard())
+
+        assert len(created) == 1
+        assert created[0].is_expired()
+        assert signal.getsignal(signal.SIGINT) is handler_before
+
+    def test_exception_from_distill_purges_vault(self, monkeypatch):
+        # Même garantie si la distillation (après la boucle) lève : le vault est purgé.
+        created: list[PrivacyVault] = []
+
+        class SpyVault(PrivacyVault):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                created.append(self)
+
+        class OneFinding(Orchestrator):
+            def run_campaign(self):
+                return [Finding("F1", FindingStatus.CONFIRMED, Severity.HIGH, "t", "e", "target")]
+
+        def bad_distill(findings, vault, longterm):
+            raise RuntimeError("distill failed")
+
+        monkeypatch.setattr("lethe.campaign.PrivacyVault", SpyVault)
+        monkeypatch.setattr("lethe.campaign.Orchestrator", OneFinding)
+        monkeypatch.setattr("lethe.campaign.distill", bad_distill)
+
+        longterm = LongTermMemory()
+        try:
+            with pytest.raises(RuntimeError, match="distill failed"):
+                run_campaign(
+                    scope=Scope(targets=["http://t.example"], credentials={"admin": "zorgblatt"}),
+                    model=FakeModel(), longterm=longterm, guard=FakeGuard(),
+                )
+        finally:
+            longterm.close()
+
+        assert len(created) == 1
+        assert created[0].is_expired()

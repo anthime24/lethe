@@ -16,7 +16,7 @@ from lethe.memory.distill import distill
 from lethe.memory.knowledge import KnowledgeBase
 from lethe.memory.longterm import LongTermMemory
 from lethe.model.client import ModelClient
-from lethe.model.context import ContextBudgetError, preflight_context
+from lethe.model.context import preflight_context
 from lethe.orchestrator.loop import CampaignState, Orchestrator
 from lethe.orchestrator.qualifier import Finding
 
@@ -63,82 +63,87 @@ def run_campaign(
 
     vault = PrivacyVault("campaign", ttl_seconds=vault_ttl)
 
-    for user, password in scope.credentials.items():
-        vault.register(user, Category.USER)
-        vault.register(password, Category.CRED)
-
-    tokenized_targets: list[str] = []
-    scope_hosts: list[str] = []
-    for target in scope.targets:
-        tok = tokenize(target, vault)
-        tokenized_targets.append(tok)
-        host = target.split("://")[-1].split("/")[0].split(":")[0]
-        scope_hosts.append(host)
-
-    description_tok = tokenize(scope.description, vault) if scope.description else ""
-
-    mcp = McpServer(
-        vault=vault,
-        scope=scope_hosts,
-        guard=guard,
-        gateway=CommandGateway(),
-        kb=KnowledgeBase(KnowledgeBase.default_root()),
-    )
-
-    state = CampaignState(
-        scope=tokenized_targets,
-        target_description=description_tok,
-        max_iterations=max_iterations,
-    )
-
-    orchestrator = Orchestrator(model=model, mcp=mcp, state=state, vault=vault)
-
-    # Refus franc avant tout outil : un num_ctx trop petit tronquerait silencieusement le prompt système.
+    # Le vault porte les creds du scope en clair : il n'est conservé (pour le rapport, puis le
+    # nettoyage par l'appelant) que si la campagne se termine normalement. Toute autre sortie --
+    # interruption, préflight refusé, erreur modèle/transport ou de distillation -- le purge.
+    keep_vault = False
     try:
+        for user, password in scope.credentials.items():
+            vault.register(user, Category.USER)
+            vault.register(password, Category.CRED)
+
+        tokenized_targets: list[str] = []
+        scope_hosts: list[str] = []
+        for target in scope.targets:
+            tok = tokenize(target, vault)
+            tokenized_targets.append(tok)
+            host = target.split("://")[-1].split("/")[0].split(":")[0]
+            scope_hosts.append(host)
+
+        description_tok = tokenize(scope.description, vault) if scope.description else ""
+
+        mcp = McpServer(
+            vault=vault,
+            scope=scope_hosts,
+            guard=guard,
+            gateway=CommandGateway(),
+            kb=KnowledgeBase(KnowledgeBase.default_root()),
+        )
+
+        state = CampaignState(
+            scope=tokenized_targets,
+            target_description=description_tok,
+            max_iterations=max_iterations,
+        )
+
+        orchestrator = Orchestrator(model=model, mcp=mcp, state=state, vault=vault)
+
+        # Refus franc avant tout outil : un num_ctx trop petit tronquerait silencieusement le prompt système.
         preflight_context(model, mcp)
-    except ContextBudgetError:
-        # Le vault contient déjà les creds enregistrés : un démarrage refusé ne les laisse pas en mémoire.
-        vault.purge()
-        raise
 
-    if longterm:
-        lessons = longterm.search(description_tok or " ".join(tokenized_targets), limit=5)
-        if lessons:
-            orchestrator.inject_lessons([
-                {"context_class": l.context_class, "weakness": l.weakness,
-                 "technique": l.technique, "insight": l.insight}
-                for l in lessons
-            ])
+        if longterm:
+            lessons = longterm.search(description_tok or " ".join(tokenized_targets), limit=5)
+            if lessons:
+                orchestrator.inject_lessons([
+                    {"context_class": l.context_class, "weakness": l.weakness,
+                     "technique": l.technique, "insight": l.insight}
+                    for l in lessons
+                ])
 
-    interrupted = False
+        interrupted = False
 
-    def _sigint_handler(signum, frame):
-        nonlocal interrupted
-        interrupted = True
+        def _sigint_handler(signum, frame):
+            nonlocal interrupted
+            interrupted = True
 
-    old_handler = signal.signal(signal.SIGINT, _sigint_handler)
+        old_handler = signal.signal(signal.SIGINT, _sigint_handler)
 
-    t0 = time.monotonic()
-    try:
-        findings = orchestrator.run_campaign()
+        t0 = time.monotonic()
+        try:
+            findings = orchestrator.run_campaign()
+        finally:
+            signal.signal(signal.SIGINT, old_handler)
+
+        duration = time.monotonic() - t0
+
+        lessons_distilled = 0
+        lessons_rejected = 0
+        if longterm and findings and not interrupted:
+            lessons_distilled, lessons_rejected = distill(findings, vault, longterm)
+
+        if interrupted:
+            # Le vault est purgé par le ``finally`` (keep_vault reste False) ; le graphe est vidé ici.
+            orchestrator.graph.clear()
+        else:
+            keep_vault = True
+
+        return CampaignResult(
+            findings=findings,
+            lessons_distilled=lessons_distilled,
+            lessons_rejected=lessons_rejected,
+            vault=vault,
+            duration_seconds=duration,
+        )
     finally:
-        signal.signal(signal.SIGINT, old_handler)
-
-    duration = time.monotonic() - t0
-
-    lessons_distilled = 0
-    lessons_rejected = 0
-    if longterm and findings and not interrupted:
-        lessons_distilled, lessons_rejected = distill(findings, vault, longterm)
-
-    if interrupted:
-        vault.purge()
-        orchestrator.graph.clear()
-
-    return CampaignResult(
-        findings=findings,
-        lessons_distilled=lessons_distilled,
-        lessons_rejected=lessons_rejected,
-        vault=vault,
-        duration_seconds=duration,
-    )
+        if not keep_vault:
+            vault.purge()

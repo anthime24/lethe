@@ -8,7 +8,6 @@ Chaque leçon est vérifiée par verify_lesson() avant persistance.
 from __future__ import annotations
 
 from lethe.gateway.vault import PrivacyVault
-from lethe.memory.episodic import EpisodicMemory
 from lethe.memory.longterm import Lesson, LongTermMemory
 from lethe.memory.verify import is_safe
 from lethe.orchestrator.qualifier import Finding, FindingStatus

@@ -36,7 +36,6 @@ class ModelClient:
         self._api_key = api_key
         self._temperature = temperature
         self.max_tokens = max_tokens
-        self._max_tokens = max_tokens
         self.num_ctx = num_ctx
         self._client = httpx.Client(
             base_url=self._base_url,
@@ -58,7 +57,7 @@ class ModelClient:
         }
 
         if self.num_ctx:
-            # Ollama consomme options.num_ctx ; pour vLLM c'est un flag de lancement, clé inoffensive côté mock.
+            # options.num_ctx est la forme native d'Ollama ; un endpoint /v1 OpenAI-compatible (ex. vLLM) peut l'ignorer : lancer le moteur avec une fenêtre égale (le préflight refuse de démarrer sur le num_ctx déclaré du client).
             payload["options"] = {"num_ctx": self.num_ctx}
 
         if tools:
