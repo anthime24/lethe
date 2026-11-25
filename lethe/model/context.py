@@ -20,7 +20,8 @@ LOOP_TURN_TOKENS = LOOP_OUTPUT_CHARS // 4 + LOOP_CALL_TOKENS  # tokens estimés 
 # soit la marge. Ne PAS augmenter GRAPH_RENDER_MAX_TOKENS sans relever la marge ; la baisser laisse
 # de la place à l'injection de la KB.
 GRAPH_KB_MARGIN_TOKENS = 2000
-GRAPH_RENDER_MAX_TOKENS = 900  # budget (estimé) du rendu du graphe injecté dans le prompt
+GRAPH_RENDER_MAX_TOKENS = 820  # budget (estimé) du rendu du graphe ; abaissé de 900 pour laisser
+# place à la règle "cible = jeton opaque" ajoutée au contrat (TOOL_USE_CONTRACT) injecté chaque tour
 
 
 class ContextBudgetError(RuntimeError):

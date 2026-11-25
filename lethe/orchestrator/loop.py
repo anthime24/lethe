@@ -21,6 +21,9 @@ GRAPH_HEADER = "## Mémoire de travail (faits)\n"
 TOOL_USE_CONTRACT = (
     "Continue. Rules (valid every turn):\n"
     "- To act, call a tool through the tool-calling interface; never write a command as text.\n"
+    "- Targets are OPAQUE TOKENS (e.g. URL_001, HOST_INTERNAL_002). Pass the EXACT token from "
+    "Scope/Target as the tool's target argument. NEVER invent or guess a real hostname, domain, "
+    "URL or IP (no 'example.com'): the system substitutes the real value at execution time.\n"
     '- To report a finding, reply with ONLY this JSON: {"title": "...", "evidence": "..."}.\n'
     '- To record a fact, reply with ONLY this JSON: {"kind": "host|service|cred|vuln|loot|flag|note", '
     '"data": {"key": "value"}} (placeholders only).\n'
@@ -73,7 +76,7 @@ class Orchestrator:
 
         state_summary = (
             f"Phase: {self.state.current_phase}\n"
-            f"Scope: {', '.join(self.state.scope)}\n"
+            f"Scope (opaque target tokens — use verbatim as tool targets): {', '.join(self.state.scope)}\n"
             f"Target: {self.state.target_description}\n"
             f"Findings so far: {len(self.state.findings)}\n"
         )

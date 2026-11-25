@@ -297,6 +297,14 @@ def test_contract_covers_tools_findings_facts_and_stop_words():
     assert "PHASE_COMPLETE" in TOOL_USE_CONTRACT and "STOP" in TOOL_USE_CONTRACT
 
 
+def test_contract_requires_passing_the_opaque_target_token():
+    # Sans cette règle, un petit modèle invente une vraie URL/hôte comme cible d'outil,
+    # que le garde d'exfiltration rejette (jeton inconnu) -> aucun scan réel ne part.
+    low = TOOL_USE_CONTRACT.lower()
+    assert "token" in low
+    assert "never invent" in low or "never guess" in low or "n'invente" in low
+
+
 def test_contract_is_compact_and_fits_the_graph_margin_with_the_render():
     # Le préflight réserve GRAPH_KB_MARGIN_TOKENS pour graphe (+ KB) ; le rendu borné, son titre
     # et le contrat doivent y tenir (estimation ; l'estimateur sous-compte jusqu'à ~2x).
