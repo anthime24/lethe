@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from lethe.gateway.vault import PrivacyVault
 from lethe.memory.factgraph import FactGraph
 from lethe.model.context import GRAPH_RENDER_MAX_TOKENS, LOOP_OUTPUT_CHARS, LOOP_TAIL
+from lethe.observability.events import Event
+from lethe.observability.observer import NullObserver, Observer
 from lethe.orchestrator.qualifier import Finding, FindingStatus, qualify
 from lethe.orchestrator.roles import DEFAULT_ROLE, Role, load_role
 
@@ -29,6 +32,14 @@ TOOL_USE_CONTRACT = (
     '"data": {"key": "value"}} (placeholders only).\n'
     "- When the phase is finished say PHASE_COMPLETE; to abort say STOP."
 )
+
+# Signaux de fin de phase (bornés au mot : ``STOPPED`` n'est pas un STOP). Ils ne servent qu'à
+# nommer la raison dans ``phase_end`` : ils ne décident pas de la terminaison.
+_STOP_RE = re.compile(r"\bSTOP\b")
+_PHASE_COMPLETE_RE = re.compile(r"\bPHASE_COMPLETE\b")
+
+# Longueur maximale (caractères) des extraits de sortie/contenu portés par les événements.
+_EVENT_SNIPPET_CHARS = 200
 
 
 @dataclass
@@ -55,15 +66,28 @@ class Orchestrator:
         state: CampaignState,
         vault: PrivacyVault | None = None,
         context_budget: int = 24000,
+        observer: Observer | None = None,
     ) -> None:
         self._model = model
         self._mcp = mcp
         self.state = state
         self._context_budget = context_budget
+        self._observer: Observer = observer or NullObserver()
         # Garde anti-fuite des facts : sans vault fourni, un vault vide garde detect() et le scan
         # d'IP littérales (mais ne connaît aucune valeur enregistrée) au lieu de rejeter tout fact.
         self._vault = vault if vault is not None else PrivacyVault("orchestrator")
         self.graph = FactGraph()
+
+    def _emit(self, kind: str, **data: object) -> None:
+        """Émet un événement daté de la phase/itération courantes.
+
+        ``data`` doit rester JSON-plain (str/int/bool/list/dict) : le sink JSONL sérialise sans
+        ``default=str``. ``kind`` est réservé au type d'événement (le type d'un fact se range sous
+        ``fact_kind``).
+        """
+        self._observer.emit(
+            Event.now(kind, self.state.current_phase, self.state.iteration, **data)
+        )
 
     def _build_messages(self, role: Role) -> list[dict]:
         system = role.full_prompt
@@ -119,6 +143,10 @@ class Orchestrator:
         role = load_role(role_name)
         self.state.current_phase = role.phase
         phase_findings: list[Finding] = []
+        self._emit("phase_start")
+        # Raison de sortie par défaut : la boucle s'épuise. Les sorties anticipées la remplacent.
+        reason = "max_iterations"
+        end_extra: dict[str, str] = {}
 
         while self.state.iteration < self.state.max_iterations:
             self.state.iteration += 1
@@ -132,11 +160,20 @@ class Orchestrator:
                 tool_name = tool_call.get("name", "") if isinstance(tool_call, dict) else getattr(tool_call, "name", "")
                 tool_args = tool_call.get("args", {}) if isinstance(tool_call, dict) else getattr(tool_call, "args", {})
 
+                self._emit("tool_call", tool=tool_name, args=tool_args)
                 result = self._mcp.run_tool(tool_name, tool_args)
                 self.state.tool_history.append({
                     "call": {"name": tool_name, "args": tool_args},
                     "output": result.get("output", ""),
                 })
+                self._emit(
+                    "tool_result",
+                    tool=tool_name,
+                    exit_code=result.get("exit_code"),
+                    timed_out=bool(result.get("timed_out", False)),
+                    withheld=list(result.get("withheld") or []),
+                    output_snippet=(result.get("output") or "")[:_EVENT_SNIPPET_CHARS],
+                )
                 continue
 
             content = getattr(response, "content", "") or ""
@@ -147,17 +184,42 @@ class Orchestrator:
             if finding:
                 self.state.findings.append(finding)
                 phase_findings.append(finding)
+                self._emit(
+                    "finding",
+                    title=finding.title,
+                    status=finding.status.value,
+                    severity=finding.severity.value,
+                )
                 continue
 
             draft = self._parse_fact(content)
             if draft is not None:
-                self.graph.add(draft, self._vault)  # garde puis stocke ; ne lève jamais
+                fact = self.graph.add(draft, self._vault)  # garde puis stocke ; ne lève jamais
+                # ``fact_kind`` et non ``kind`` : ``kind`` est le paramètre d'``Event.now``.
+                self._emit("fact", fact_kind=fact.kind, id=fact.id)
                 continue
 
             # Ni finding ni fact : fin de phase. Tout texte non parsable (y compris un signal explicite
-            # STOP / PHASE_COMPLETE) termine la phase ; ``max_iterations`` borne le reste.
+            # STOP / PHASE_COMPLETE) termine la phase ; ``max_iterations`` borne le reste. La raison
+            # n'est qu'une étiquette d'observabilité : elle ne change pas ce qui termine la phase.
+            if _STOP_RE.search(content):
+                reason = "stop"
+            elif _PHASE_COMPLETE_RE.search(content):
+                reason = "phase_complete"
+            else:
+                reason = "unparsed_content"
+                end_extra["snippet"] = content[:_EVENT_SNIPPET_CHARS]
             break
 
+        # La phase n'est pas répétée dans ``data`` : elle est déjà portée par ``Event.phase`` (et
+        # ``phase`` est un paramètre d'``Event.now``, comme ``kind``).
+        self._emit(
+            "phase_end",
+            findings=len(self.state.findings),
+            facts=len(self.graph.facts()),
+            reason=reason,
+            **end_extra,
+        )
         return phase_findings
 
     def run_campaign(self) -> list[Finding]:
