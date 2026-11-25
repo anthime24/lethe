@@ -8,6 +8,8 @@ d'événements, la distinction des raisons de fin de phase (``phase_end.reason``
 
 import json
 
+import pytest
+
 from lethe.gateway.tokenizer import detect
 from lethe.observability.observer import RecordingObserver
 from lethe.orchestrator.loop import CampaignState, Orchestrator, _redact
@@ -318,7 +320,7 @@ def test_run_campaign_still_works_with_observer():
 # mettre un littéral ; ``_emit`` le masque donc avant qu'il n'atteigne un sink. Seul l'événement
 # est expurgé : le flux de contrôle (appel MCP, état, graphe) voit toujours la valeur d'origine.
 
-_MARK = "\u27e8redacted\u27e9"
+_MARK = "[redacted]"
 
 
 def test_tool_call_args_literal_is_redacted_but_placeholder_survives_and_mcp_sees_original():
@@ -386,3 +388,53 @@ def test_redact_helper_handles_nested_values_and_passes_other_types_through():
     assert _redact(nested) == {"k": [f"x {_MARK}", {"deep": _MARK}], "n": 3, "b": True, "z": None}
     assert _redact(("a@corp.local",)) == [_MARK]  # tuple -> liste (JSON-plain)
     assert _redact({"http://10.0.0.5": "v"}) == {_MARK: "v"}  # une clé écrite par le modèle aussi
+
+
+# --- Fermeture par défaut : le résultat expurgé est TOUJOURS detect()-propre -------------------
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "mongodb://u:p@10.0.0.5/db",
+        "postgres://admin:s3cret@db.corp.local:5432/app",
+        "ftp://bob:pw@10.0.0.5",
+    ],
+)
+def test_redact_fails_closed_on_credentialed_urls(literal):
+    # Masquer les spans laisse parfois une forme ``scheme://[redacted]:[redacted]@[redacted]`` que
+    # detect() signale encore : dans ce cas la chaîne entière devient le seul marqueur.
+    assert detect(literal) != []  # le littéral est bien une fuite
+    out = _redact(f"cible {literal} ici")
+    assert detect(out) == []
+    assert out == _MARK
+    # Même garantie à travers un événement complet (valeur d'argument d'outil).
+    obs = RecordingObserver()
+    _orch(obs, [_tool("httpx", {"target": literal}), "PHASE_COMPLETE"]).run_phase("web")
+    call = [e for e in obs.events if e.kind == "tool_call"][0]
+    assert call.data["args"] == {"target": _MARK}
+    assert detect(json.dumps(call.as_dict(), ensure_ascii=False)) == []
+
+
+def test_redact_result_is_always_detect_clean_for_a_mix_of_shapes():
+    samples = [
+        "http://10.0.0.5:3000/admin?x=1",
+        "root@corp.local et 192.168.1.9 et https://juice-shop.com/a",
+        "mongodb://u:p@10.0.0.5/db puis URL_001",
+        "ssh admin@10.0.0.5 -p 22",
+    ]
+    for text in samples:
+        assert detect(_redact(text)) == [], text
+
+
+def test_redact_does_not_over_mask_placeholders_or_clean_text():
+    for clean in ("URL_001", "CRED_001 sur HOST_INTERNAL_002 via IP_PRIVATE_001", "rien à masquer"):
+        assert detect(clean) == []
+        assert _redact(clean) == clean  # inchangé : ni marqueur ni copie altérée
+
+
+def test_redaction_marker_is_pure_ascii():
+    # Un marqueur hors Latin-1/cp1252 ferait planter l'affichage console sur un terminal non UTF-8.
+    out = _redact("http://10.0.0.5")
+    assert out == "[redacted]" and out.isascii() and "\u27e8" not in out
+    assert _redact({"k": "a@corp.local x"})["k"].isascii()

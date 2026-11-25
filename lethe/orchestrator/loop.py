@@ -43,8 +43,9 @@ _PHASE_COMPLETE_RE = re.compile(r"\bPHASE_COMPLETE\b")
 # Longueur maximale (caractères) des extraits de sortie/contenu portés par les événements.
 _EVENT_SNIPPET_CHARS = 200
 
-# Marqueur substitué à toute valeur sensible détectée dans un événement.
-_REDACTED = "\u27e8redacted\u27e9"
+# Marqueur substitué à toute valeur sensible détectée dans un événement. ASCII pur : un caractère
+# hors Latin-1/cp1252 ferait échouer l'affichage sur un terminal non UTF-8.
+_REDACTED = "[redacted]"
 
 
 def _redact(value: Any) -> Any:
@@ -56,6 +57,11 @@ def _redact(value: Any) -> Any:
     (``URL_001``) ne sont pas des détections et passent intacts. ``str`` -> masquée ; ``dict``
     (clés ``str`` comprises, elles aussi écrites par le modèle) / ``list`` / ``tuple`` -> récursif
     (un tuple devient une liste, JSON-plain) ; le reste (int/bool/None) est rendu tel quel.
+
+    Fermeture par défaut : le résultat d'une chaîne est TOUJOURS ``detect()``-propre. Si, une fois
+    les spans masqués, ``detect()`` signale encore quelque chose (ex. ``mongodb://u:p@10.0.0.5/db``
+    donne ``mongodb://[redacted]:[redacted]@[redacted]``, forme d'URL à identité encore détectée,
+    ou un chevauchement partiel de spans), la chaîne entière devient le seul marqueur.
     """
     if isinstance(value, str):
         out: list[str] = []
@@ -69,7 +75,8 @@ def _redact(value: Any) -> Any:
         if not out:
             return value
         out.append(value[pos:])
-        return "".join(out)
+        redacted = "".join(out)
+        return redacted if not detect(redacted) else _REDACTED
     if isinstance(value, dict):
         return {_redact(k): _redact(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):

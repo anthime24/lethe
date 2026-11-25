@@ -235,7 +235,7 @@ def test_leaky_tool_output_is_scrubbed_by_the_emit_redaction(tmp_path, monkeypat
     )
     blob = p.read_text(encoding="utf-8")
     assert "10.0.0.5" not in blob and detect(blob) == []
-    assert "server at \u27e8redacted\u27e9 answered" in blob  # non vacueux : masqué, pas supprimé
+    assert "server at [redacted] answered" in blob  # non vacueux : masqué, pas supprimé
 
 
 def test_leak_detector_bites_when_the_redaction_is_bypassed(tmp_path, monkeypatch):
@@ -309,7 +309,7 @@ def test_jsonl_is_detect_clean_even_when_the_model_hallucinates_literals(tmp_pat
     assert detect(blob) == []  # aucune vraie valeur, même écrite par le modèle
     assert "juice-shop" not in blob and "corp.local" not in blob and "10.0.0.5" not in blob
     # Non vacueux : les événements sont là, le marqueur aussi, et le placeholder est intact.
-    assert "\u27e8redacted\u27e9" in blob and "URL_001" in blob
+    assert "[redacted]" in blob and "URL_001" in blob
     assert '"kind": "finding"' in blob and '"kind": "campaign_end"' in blob
     # Contrôle négatif conservé : le détecteur mord sur une vraie valeur.
     assert detect("http://10.0.0.5/x") != []
