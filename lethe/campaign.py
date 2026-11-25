@@ -13,6 +13,7 @@ from lethe.gateway.vault import Category, PrivacyVault
 from lethe.mcp.guard import ExecutionGuard
 from lethe.mcp.server import McpServer
 from lethe.memory.distill import distill
+from lethe.memory.knowledge import KnowledgeBase
 from lethe.memory.longterm import LongTermMemory
 from lethe.model.client import ModelClient
 from lethe.model.context import ContextBudgetError, preflight_context
@@ -81,6 +82,7 @@ def run_campaign(
         scope=scope_hosts,
         guard=guard,
         gateway=CommandGateway(),
+        kb=KnowledgeBase(KnowledgeBase.default_root()),
     )
 
     state = CampaignState(

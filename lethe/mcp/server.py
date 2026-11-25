@@ -15,6 +15,7 @@ Flux pour chaque appel :
 
 from __future__ import annotations
 
+import json
 import shlex
 from urllib.parse import urlparse
 
@@ -23,6 +24,7 @@ from lethe.gateway.tokenizer import PLACEHOLDER_ANY_RE
 from lethe.gateway.vault import PrivacyVault
 from lethe.mcp.guard import CompletedRun, ExecutionGuard
 from lethe.mcp.tools import TOOLS, ArgRole, ToolDef
+from lethe.memory.knowledge import KnowledgeBase
 
 
 class McpServer:
@@ -34,11 +36,13 @@ class McpServer:
         scope: list[str],
         guard: ExecutionGuard | None = None,
         gateway: CommandGateway | None = None,
+        kb: KnowledgeBase | None = None,
     ) -> None:
         self._vault = vault
         self._scope = scope
         self._guard = guard or ExecutionGuard()
         self._gateway = gateway or CommandGateway()
+        self._kb = kb
 
     def check_exfiltration(
         self, tool_def: ToolDef, args: dict[str, str]
@@ -79,6 +83,11 @@ class McpServer:
             return {"output": "", "exit_code": -1, "timed_out": False,
                     "withheld": [], "error": f"Unknown tool: {tool_name}"}
 
+        # Outil local (lecture pure, ex: KnowledgeBase) : court-circuite TOUT le pipeline
+        # exec (exfiltration/gateway/guard) — aucune commande n'est jamais exécutée.
+        if tool_def.local:
+            return self._run_local(tool_def, args)
+
         errors = self.check_exfiltration(tool_def, args)
         if errors:
             return {"output": "", "exit_code": -1, "timed_out": False,
@@ -108,6 +117,24 @@ class McpServer:
             "exit_code": completed.exit_code,
             "timed_out": completed.timed_out,
             "withheld": gw_result.withheld,
+            "error": None,
+        }
+
+    def _run_local(self, tool_def: ToolDef, args: dict[str, str]) -> dict:
+        """Exécute un outil local (lecture KnowledgeBase) sans toucher au pipeline exec.
+
+        Retourne la forme standard du dict résultat. Si aucune KB n'est câblée, renvoie une
+        erreur franche plutôt que de planter.
+        """
+        if self._kb is None:
+            return {"output": "", "exit_code": -1, "timed_out": False,
+                    "withheld": [], "error": "KnowledgeBase not available"}
+        hits = self._kb.search(args.get("query", ""))
+        return {
+            "output": json.dumps(hits, ensure_ascii=False),
+            "exit_code": 0,
+            "timed_out": False,
+            "withheld": [],
             "error": None,
         }
 

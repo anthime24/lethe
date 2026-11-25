@@ -63,7 +63,11 @@ class TestToolDeclarations:
         assert expected.issubset(TOOLS.keys())
 
     def test_every_tool_has_a_target(self):
+        # Les outils locaux (lecture pure, hors pipeline réseau) n'ont pas de cible ;
+        # tout outil non-local DOIT en déclarer une pour le contrôle d'exfiltration.
         for name, tool in TOOLS.items():
+            if tool.local:
+                continue
             targets = [a for a in tool.args if a.role == ArgRole.TARGET]
             assert targets, f"{name} has no TARGET argument"
 

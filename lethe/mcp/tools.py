@@ -41,6 +41,7 @@ class ToolDef:
     description: str
     args: tuple[ToolArg, ...]
     needs_raw_socket: bool = False
+    local: bool = False  # lecture locale (ex: KnowledgeBase) — court-circuite le pipeline exec
 
 
 TOOLS: dict[str, ToolDef] = {}
@@ -156,6 +157,17 @@ def _register_web_tools() -> None:
             ToolArg("ports", ArgRole.OPTION, "Port range", flag="-p"),
         ),
         needs_raw_socket=True,
+    ))
+
+    # Outil local : interroge la KnowledgeBase hors-ligne (lecture pure, aucune commande
+    # exécutée). ``local=True`` le route hors du pipeline exfiltration/gateway/guard.
+    register_tool(ToolDef(
+        name="kb_search",
+        description="Search the offline KnowledgeBase of generic techniques by keyword",
+        args=(
+            ToolArg("query", ArgRole.DATA, "Keywords to search the knowledge base", required=True),
+        ),
+        local=True,
     ))
 
 
