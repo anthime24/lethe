@@ -39,6 +39,18 @@ TOOL_USE_CONTRACT = (
 # nommer la raison dans ``phase_end`` : ils ne décident pas de la terminaison.
 _STOP_RE = re.compile(r"\bSTOP\b")
 _PHASE_COMPLETE_RE = re.compile(r"\bPHASE_COMPLETE\b")
+# Blocs de raisonnement des modèles « reasoning » (ex. Foundation-Sec) : <think>...</think>.
+# Ollama ne les filtre pas ; on les retire avant parsing (sinon ils cassent le parse
+# finding/fact/outil et polluent le snippet d'observabilité).
+_THINK_CLOSED_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINK_OPEN_RE = re.compile(r"<think>.*$", re.DOTALL | re.IGNORECASE)
+
+
+def _strip_reasoning(text: str) -> str:
+    """Retire les blocs <think>...</think> (fermés puis non fermés) et rend le reste nettoyé."""
+    out = _THINK_CLOSED_RE.sub("", text)
+    out = _THINK_OPEN_RE.sub("", out)
+    return out.strip()
 
 # Longueur maximale (caractères) des extraits de sortie/contenu portés par les événements.
 _EVENT_SNIPPET_CHARS = 200
@@ -273,7 +285,7 @@ class Orchestrator:
                 self._execute_tool(tool_name, tool_args)
                 continue
 
-            content = getattr(response, "content", "") or ""
+            content = _strip_reasoning(getattr(response, "content", "") or "")
 
             # Parser D'ABORD : un serveur réel renvoie finish_reason="stop" pour toute réponse
             # texte normale, donc ``stop_reason`` ne dit rien de la fin de phase et n'est jamais lu.

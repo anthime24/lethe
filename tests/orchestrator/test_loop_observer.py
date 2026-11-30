@@ -12,7 +12,7 @@ import pytest
 
 from lethe.gateway.tokenizer import detect
 from lethe.observability.observer import RecordingObserver
-from lethe.orchestrator.loop import CampaignState, Orchestrator, _redact
+from lethe.orchestrator.loop import CampaignState, Orchestrator, _redact, _strip_reasoning
 
 # --- Doubles -----------------------------------------------------------------------------------
 
@@ -134,6 +134,41 @@ def test_plain_prose_still_ends_phase_as_unparsed_not_a_tool_call():
     orch.run_phase("web")
     assert mcp.calls == []
     assert _last(obs, "phase_end").data["reason"] == "unparsed_content"
+
+
+# --- Modèles « reasoning » : blocs <think>...</think> (Foundation-Sec, etc.) -------------------
+
+
+def test_strip_reasoning_removes_think_blocks():
+    assert _strip_reasoning("<think>je planifie</think>PHASE_COMPLETE") == "PHASE_COMPLETE"
+    assert _strip_reasoning("<THINK>x</THINK>\n{\"a\":1}") == '{"a":1}'
+    assert _strip_reasoning("<think>coupé en plein milieu") == ""  # bloc non fermé
+    assert _strip_reasoning("pas de think") == "pas de think"
+
+
+def test_think_wrapped_tool_call_is_executed():
+    # Un reasoning model raisonne puis émet l'appel en texte : la boucle doit l'exécuter.
+    obs = RecordingObserver()
+    mcp = _ScriptedMcp()
+    orch = _orch(
+        obs,
+        ['<think>Je commence par sonder la cible URL_001.</think>'
+         '{"name": "httpx", "arguments": {"target": "URL_001"}}', "PHASE_COMPLETE"],
+        mcp=mcp,
+    )
+    orch.run_phase("web")
+    assert mcp.calls == [("httpx", {"target": "URL_001"})]
+
+
+def test_think_only_content_ends_phase_without_leaking_reasoning_snippet():
+    obs = RecordingObserver()
+    mcp = _ScriptedMcp()
+    orch = _orch(obs, ["<think>je réfléchis sans rien décider</think>"], mcp=mcp)
+    orch.run_phase("web")
+    assert mcp.calls == []
+    pe = _last(obs, "phase_end")
+    assert pe.data["reason"] == "unparsed_content"
+    assert pe.data.get("snippet", "") == ""  # le raisonnement n'atterrit pas dans le journal
 
 
 def test_tool_call_precedes_tool_result_with_expected_data():
