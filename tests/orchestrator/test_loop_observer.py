@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Émission d'événements d'observabilité par l'orchestrateur (``Orchestrator.run_phase``).
 
 Modèle et MCP scriptés, ``RecordingObserver`` en sink : aucun accès réseau. On vérifie la séquence
@@ -92,6 +92,48 @@ def test_emits_phase_tool_and_phase_end_sequence():
     kinds = _kinds(obs)
     assert kinds[0] == "phase_start"
     assert "tool_call" in kinds and "tool_result" in kinds and kinds[-1] == "phase_end"
+
+
+# --- Appels d'outils émis en TEXTE (modèles locaux sans tool_calls structurés) ----------------
+
+
+def test_text_emitted_tool_call_is_executed():
+    # Beaucoup de modèles locaux (qwen2.5-coder via Ollama) écrivent l'appel en contenu JSON.
+    obs = RecordingObserver()
+    mcp = _ScriptedMcp(output="URL_001 [200 OK]")
+    orch = _orch(
+        obs,
+        ['{"name": "httpx", "arguments": {"target": "URL_001"}}', "PHASE_COMPLETE"],
+        mcp=mcp,
+    )
+    orch.run_phase("web")
+    assert mcp.calls == [("httpx", {"target": "URL_001"})]
+    kinds = _kinds(obs)
+    assert "tool_call" in kinds and "tool_result" in kinds
+
+
+def test_text_tool_call_markdown_fenced_and_nested_and_parameters_forms():
+    for payload in [
+        '```json\n{"name": "httpx", "arguments": {"target": "URL_001"}}\n```',
+        '{"function": {"name": "httpx", "arguments": {"target": "URL_001"}}}',
+        '{"name": "httpx", "parameters": {"target": "URL_001"}}',
+        '{"name": "httpx", "args": {"target": "URL_001"}}',
+        '{"name": "httpx", "input": {"target": "URL_001"}}',
+        'Je lance : {"name": "httpx", "arguments": {"target": "URL_001"}}',
+    ]:
+        mcp = _ScriptedMcp()
+        orch = _orch(RecordingObserver(), [payload, "STOP"], mcp=mcp)
+        orch.run_phase("web")
+        assert mcp.calls == [("httpx", {"target": "URL_001"})], payload
+
+
+def test_plain_prose_still_ends_phase_as_unparsed_not_a_tool_call():
+    obs = RecordingObserver()
+    mcp = _ScriptedMcp()
+    orch = _orch(obs, ["je reflechis a la cible, sans outil"], mcp=mcp)
+    orch.run_phase("web")
+    assert mcp.calls == []
+    assert _last(obs, "phase_end").data["reason"] == "unparsed_content"
 
 
 def test_tool_call_precedes_tool_result_with_expected_data():

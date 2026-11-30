@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Boucle d'orchestration : le modèle choisit les outils, l'orchestrateur exécute."""
 
 from __future__ import annotations
@@ -185,6 +185,71 @@ class Orchestrator:
             return data
         return None
 
+    def _parse_text_tool_call(self, text: str) -> tuple[str, dict] | None:
+        """Appel d'outil émis en TEXTE par le modèle, ``{"name", "arguments"}``, ou None.
+
+        Beaucoup de modèles locaux (ex. qwen2.5-coder via Ollama) n'émettent pas d'appel
+        d'outil structuré (``tool_calls``) mais écrivent le JSON de l'appel dans le contenu.
+        On le reconnaît ici pour que la boucle l'exécute au lieu de le prendre pour du
+        texte non parsable et de clore la phase. Formes tolérées : objet direct,
+        bloc markdown ```` ```json ````, forme imbriquée ``{"function": {...}}`` et
+        ``arguments`` fourni comme chaîne JSON.
+        """
+        s = (text or "").strip()
+        if not s:
+            return None
+        if s.startswith("```"):
+            s = re.sub(r"^```[a-zA-Z]*\n?", "", s)
+            s = re.sub(r"\n?```$", "", s).strip()
+        obj: object = None
+        try:
+            obj = json.loads(s)
+        except (json.JSONDecodeError, ValueError):
+            m = re.search(r"\{.*\}", s, re.DOTALL)
+            if not m:
+                return None
+            try:
+                obj = json.loads(m.group(0))
+            except (json.JSONDecodeError, ValueError):
+                return None
+        if not isinstance(obj, dict):
+            return None
+        if isinstance(obj.get("function"), dict):
+            obj = obj["function"]
+        name = obj.get("name")
+        # Le modèle varie la clé des arguments d'un tour à l'autre (arguments/args/parameters/input).
+        args = None
+        for key in ("arguments", "args", "parameters", "input"):
+            if key in obj:
+                args = obj[key]
+                break
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except (json.JSONDecodeError, ValueError):
+                args = {}
+        if isinstance(name, str) and name and isinstance(args, dict):
+            return (name, args)
+        return None
+
+    def _execute_tool(self, tool_name: str, tool_args: dict) -> None:
+        """Exécute un appel d'outil et émet les événements, que l'appel soit arrivé
+        structuré (``tool_calls``) ou en texte (``_parse_text_tool_call``)."""
+        self._emit("tool_call", tool=tool_name, args=tool_args)
+        result = self._mcp.run_tool(tool_name, tool_args)
+        self.state.tool_history.append({
+            "call": {"name": tool_name, "args": tool_args},
+            "output": result.get("output", ""),
+        })
+        self._emit(
+            "tool_result",
+            tool=tool_name,
+            exit_code=result.get("exit_code"),
+            timed_out=bool(result.get("timed_out", False)),
+            withheld=list(result.get("withheld") or []),
+            output_snippet=(result.get("output") or "")[:_EVENT_SNIPPET_CHARS],
+        )
+
     def run_phase(self, role_name: str) -> list[Finding]:
         role = load_role(role_name)
         self.state.current_phase = role.phase
@@ -205,21 +270,7 @@ class Orchestrator:
                 tool_call = response.tool_use
                 tool_name = tool_call.get("name", "") if isinstance(tool_call, dict) else getattr(tool_call, "name", "")
                 tool_args = tool_call.get("args", {}) if isinstance(tool_call, dict) else getattr(tool_call, "args", {})
-
-                self._emit("tool_call", tool=tool_name, args=tool_args)
-                result = self._mcp.run_tool(tool_name, tool_args)
-                self.state.tool_history.append({
-                    "call": {"name": tool_name, "args": tool_args},
-                    "output": result.get("output", ""),
-                })
-                self._emit(
-                    "tool_result",
-                    tool=tool_name,
-                    exit_code=result.get("exit_code"),
-                    timed_out=bool(result.get("timed_out", False)),
-                    withheld=list(result.get("withheld") or []),
-                    output_snippet=(result.get("output") or "")[:_EVENT_SNIPPET_CHARS],
-                )
+                self._execute_tool(tool_name, tool_args)
                 continue
 
             content = getattr(response, "content", "") or ""
@@ -245,7 +296,12 @@ class Orchestrator:
                 self._emit("fact", fact_kind=fact.kind, id=fact.id)
                 continue
 
-            # Ni finding ni fact : fin de phase. Tout texte non parsable (y compris un signal explicite
+            text_call = self._parse_text_tool_call(content)
+            if text_call is not None:
+                self._execute_tool(text_call[0], text_call[1])
+                continue
+
+            # Ni finding ni fact ni appel d'outil en texte : fin de phase. Tout texte non parsable (y compris un signal explicite
             # STOP / PHASE_COMPLETE) termine la phase ; ``max_iterations`` borne le reste. La raison
             # n'est qu'une étiquette d'observabilité : elle ne change pas ce qui termine la phase.
             if _STOP_RE.search(content):
