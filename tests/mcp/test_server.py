@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests du serveur MCP, du guard et du contrôle d'exfiltration typé."""
 
 import re
@@ -223,3 +223,23 @@ class TestListTools:
         tools = server.list_tools()
         for tool in tools:
             assert "parameters" in tool or "input_schema" in tool
+
+
+class TestServerInjectedArgs:
+    """Args opérationnels (wordlist) cachés du modèle mais injectés côté serveur."""
+
+    def test_wordlist_hidden_from_model_for_discovery_tools(self, vault, scope):
+        server = McpServer(vault, scope, guard=FakeGuard())
+        tools = {t["name"]: t for t in server.list_tools()}
+        for name in ("ffuf", "feroxbuster"):
+            props = tools[name]["parameters"]["properties"]
+            assert "wordlist" not in props  # jamais exposé au modèle
+            assert "flags" not in props     # plus de flags libres (le modèle les détournait)
+
+    def test_wordlist_default_injected_and_model_value_ignored(self, vault, scope):
+        server = McpServer(vault, scope, guard=FakeGuard())
+        cmd = server.build_command(TOOLS["feroxbuster"], {"url": "URL_001"})
+        assert "-w /usr/share/seclists/Discovery/Web-Content/common.txt" in cmd
+        # même si le modèle tente de passer wordlist, l'arg caché garde la constante serveur
+        cmd2 = server.build_command(TOOLS["feroxbuster"], {"url": "URL_001", "wordlist": "default"})
+        assert cmd2.count("-w ") == 1 and "default" not in cmd2.split("-w ")[1].split()[0]

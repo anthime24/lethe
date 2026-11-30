@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Outils MCP structurés : chaque outil a des arguments typés (destination vs data).
 
 Le contrôle d'exfiltration AUTORITAIRE a lieu ici : chaque argument est
@@ -31,6 +31,9 @@ class ToolArg:
     description: str
     required: bool = False
     flag: str = ""  # flag CLI (ex: "-u", "--url", ""), vide = positionnel
+    default: str = ""  # valeur injectée côté serveur si le modèle ne la fournit pas (ex: wordlist)
+    model_visible: bool = True  # False = caché du modèle ; toujours injecté via ``default`` (détail
+    # opérationnel que le modèle ne doit pas choisir, ex: chemin de wordlist dans le conteneur)
 
 
 @dataclass(frozen=True)
@@ -107,8 +110,8 @@ def _register_web_tools() -> None:
         description="Web fuzzer",
         args=(
             ToolArg("url", ArgRole.TARGET, "URL with FUZZ keyword", required=True),
-            ToolArg("wordlist", ArgRole.DATA, "Path to wordlist", required=True, flag="-w"),
-            ToolArg("flags", ArgRole.OPTION, "Additional flags"),
+            ToolArg("wordlist", ArgRole.DATA, "wordlist (injectée)", flag="-w", model_visible=False,
+                    default="/usr/share/seclists/Discovery/Web-Content/common.txt"),
         ),
     ))
 
@@ -144,8 +147,8 @@ def _register_web_tools() -> None:
         description="Content discovery tool",
         args=(
             ToolArg("url", ArgRole.TARGET, "Target URL", required=True, flag="-u"),
-            ToolArg("wordlist", ArgRole.DATA, "Wordlist path", flag="-w"),
-            ToolArg("flags", ArgRole.OPTION, "Additional flags"),
+            ToolArg("wordlist", ArgRole.DATA, "wordlist (injectée)", flag="-w", model_visible=False,
+                    default="/usr/share/seclists/Discovery/Web-Content/common.txt"),
         ),
     ))
 

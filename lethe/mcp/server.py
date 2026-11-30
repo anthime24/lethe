@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Serveur MCP : seul point d'exécution des outils.
 
 Flux pour chaque appel :
@@ -69,9 +69,18 @@ class McpServer:
     def build_command(self, tool_def: ToolDef, args: dict[str, str]) -> str:
         parts = [tool_def.name]
         for arg_def in tool_def.args:
-            if arg_def.name not in args:
+            if not arg_def.model_visible:
+                # Argument caché du modèle (ex: wordlist) : toujours la constante serveur, jamais
+                # une valeur du modèle — il ne connaît pas le système de fichiers du conteneur.
+                value = arg_def.default
+                if not value:
+                    continue
+            elif arg_def.name in args:
+                value = args[arg_def.name]
+            elif arg_def.default:
+                value = arg_def.default
+            else:
                 continue
-            value = args[arg_def.name]
             if arg_def.flag:
                 parts.append(arg_def.flag)
             parts.append(value)
@@ -144,6 +153,8 @@ class McpServer:
             properties = {}
             required = []
             for arg in tool.args:
+                if not arg.model_visible:
+                    continue  # argument injecté côté serveur, non exposé au modèle
                 properties[arg.name] = {
                     "type": "string",
                     "description": arg.description,
