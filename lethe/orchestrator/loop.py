@@ -130,6 +130,9 @@ class CampaignState:
     max_iterations: int = 50
     iteration: int = 0
     lessons: list[dict] = field(default_factory=list)
+    # Canal de correction : messages correctifs (textes statiques) poussés par les gardes de
+    # discipline, injectés dans le prochain prompt puis vidés par run_phase.
+    corrections: list[str] = field(default_factory=list)
 
 
 class Orchestrator:
@@ -195,6 +198,11 @@ class Orchestrator:
         for entry in tail:
             messages.append({"role": "assistant", "content": json.dumps(entry.get("call", {}))})
             messages.append({"role": "user", "content": entry.get("output", "")[:LOOP_OUTPUT_CHARS]})
+
+        # Corrections en attente (lecture seule : c'est run_phase qui vide la file). Messages user,
+        # fusionnés par _coalesce_same_role dans le dernier bloc user ; le contrat reste après.
+        for correction in self.state.corrections:
+            messages.append({"role": "user", "content": correction})
 
         # Anti-éviction : le contrat d'usage des outils est toujours le dernier message.
         messages.append({"role": "user", "content": TOOL_USE_CONTRACT})
@@ -298,6 +306,8 @@ class Orchestrator:
             self.state.iteration += 1
 
             messages = self._build_messages(role)
+            # Les corrections en attente viennent d'être injectées : on les consomme (une seule fois).
+            self.state.corrections.clear()
             tools = self._mcp.list_tools()
             response = self._model.complete(messages, tools=tools)
 
