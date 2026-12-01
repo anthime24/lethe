@@ -66,6 +66,15 @@ CONTENT_DISCOVERY_GATING_CORRECTION = (
     "cible du scope, puis exploite ses résultats avant de conclure."
 )
 
+# G3 anti-note-spam : nombre maximal de facts acceptés d'affilée (sans exécution d'outil ni finding
+# entre eux). Au-delà, les facts sont refusés et le modèle est redirigé vers l'action.
+MAX_CONSECUTIVE_FACTS = 3
+NOTE_SPAM_CORRECTION = (
+    "Tu as enregistré trop de faits d'affilée sans agir : ces faits ne sont plus ajoutés à la "
+    "mémoire de travail. Appelle maintenant un outil via l'interface d'appel d'outils, puis "
+    "enregistre les résultats une fois l'outil exécuté."
+)
+
 # Signaux de fin de phase (bornés au mot : ``STOPPED`` n'est pas un STOP). Ils ne servent qu'à
 # nommer la raison dans ``phase_end`` : ils ne décident pas de la terminaison.
 _STOP_RE = re.compile(r"\bSTOP\b")
@@ -147,6 +156,10 @@ class CampaignState:
     # G2 : passe à True dès qu'un outil de CONTENT_DISCOVERY_TOOLS a réellement été exécuté
     # (quel que soit son exit_code) ; tant qu'il est False, la clôture de phase est refusée.
     content_discovery_done: bool = False
+    # G3 : nombre de facts émis d'affilée sans exécution d'outil ni finding entre eux. Remis à 0 par
+    # une exécution d'outil réelle (``_execute_tool``) et par un finding ; au-delà de
+    # ``MAX_CONSECUTIVE_FACTS``, les facts sont refusés.
+    consecutive_facts: int = 0
 
 
 class Orchestrator:
@@ -311,6 +324,9 @@ class Orchestrator:
         # run_tool, quel que soit exit_code) : la porte de clôture s'ouvre, même si l'outil a échoué.
         if tool_name in CONTENT_DISCOVERY_TOOLS:
             self.state.content_discovery_done = True
+        # G3 : une exécution réelle est de l'action, elle remet la série de facts à zéro (le skip
+        # de doublon, lui, ne passe jamais ici : répéter un appel déjà fait n'est pas agir).
+        self.state.consecutive_facts = 0
         self.state.tool_history.append({
             "call": {"name": tool_name, "args": tool_args},
             "output": result.get("output", ""),
@@ -357,6 +373,7 @@ class Orchestrator:
             if finding:
                 self.state.findings.append(finding)
                 phase_findings.append(finding)
+                self.state.consecutive_facts = 0  # G3 : un finding est un progrès, il remet la série à zéro
                 self._emit(
                     "finding",
                     title=finding.title,
@@ -367,6 +384,12 @@ class Orchestrator:
 
             draft = self._parse_fact(content)
             if draft is not None:
+                # G3 anti-note-spam : au-delà de MAX_CONSECUTIVE_FACTS facts d'affilée (sans outil ni
+                # finding), le fact n'est pas ajouté au graphe ; le modèle est redirigé vers l'action.
+                self.state.consecutive_facts += 1
+                if self.state.consecutive_facts > MAX_CONSECUTIVE_FACTS:
+                    self.state.corrections.append(NOTE_SPAM_CORRECTION)
+                    continue
                 fact = self.graph.add(draft, self._vault)  # garde puis stocke ; ne lève jamais
                 # ``fact_kind`` et non ``kind`` : ``kind`` est le paramètre d'``Event.now``.
                 self._emit("fact", fact_kind=fact.kind, id=fact.id)

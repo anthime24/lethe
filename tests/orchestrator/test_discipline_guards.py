@@ -13,7 +13,13 @@ import pytest
 
 from lethe.gateway.vault import PrivacyVault
 from lethe.observability.observer import RecordingObserver
-from lethe.orchestrator.loop import CONTENT_DISCOVERY_TOOLS, TOOL_USE_CONTRACT, Orchestrator
+from lethe.orchestrator.loop import (
+    CONTENT_DISCOVERY_TOOLS,
+    MAX_CONSECUTIVE_FACTS,
+    NOTE_SPAM_CORRECTION,
+    TOOL_USE_CONTRACT,
+    Orchestrator,
+)
 from tests.orchestrator.test_loop_facts import (
     _Mcp,
     _orch_empty,
@@ -217,3 +223,130 @@ def test_gating_stays_bounded_by_max_iterations():
     assert orch.state.iteration == orch.state.max_iterations
     phase_end = [e for e in obs.events if e.kind == "phase_end"][0]
     assert phase_end.data["reason"] == "max_iterations"
+
+
+# --- G3 : anti-note-spam -----------------------------------------------------------------------
+
+
+def _note(tag: str) -> str:
+    return '{"kind":"note","data":{"i":"%s"}}' % tag
+
+
+_FINDING = '{"title":"XSS","evidence":"PLACEHOLDER_001 reflects"}'
+
+
+def test_max_consecutive_facts_constant():
+    assert MAX_CONSECUTIVE_FACTS == 3
+
+
+def test_consecutive_facts_starts_at_zero():
+    assert _state().consecutive_facts == 0
+
+
+def test_facts_capped_after_max_consecutive():
+    facts = [_note(str(i)) for i in range(MAX_CONSECUTIVE_FACTS + 2)]
+    orch = _orch_with_scripted_model(facts + ["PHASE_COMPLETE"])
+    orch.run_phase("web")
+    assert len(orch.graph.facts()) == MAX_CONSECUTIVE_FACTS  # les suivants refusés
+    # La correction est consommée au tour suivant : on vérifie donc ce que le modèle a reçu.
+    seen = [m["content"] for call in orch._model.calls for m in call]
+    assert any("outil" in c.lower() and NOTE_SPAM_CORRECTION in c for c in seen)
+
+
+def test_note_spam_correction_is_pending_right_after_the_refused_fact():
+    # le plafond d'itérations s'arrête sur le dernier fact refusé : la correction n'est pas consommée
+    n = MAX_CONSECUTIVE_FACTS + 1
+    facts = [_note(str(i)) for i in range(n)]
+    orch = Orchestrator(
+        _ScriptedModel(facts), _Mcp(), _state(max_iterations=n), vault=PrivacyVault("t")
+    )
+    orch.run_phase("web")
+    assert len(orch.graph.facts()) == MAX_CONSECUTIVE_FACTS
+    assert orch.state.corrections == [NOTE_SPAM_CORRECTION]
+    assert "outil" in NOTE_SPAM_CORRECTION.lower()
+
+
+def test_accepted_facts_do_not_push_a_correction():
+    facts = [_note(str(i)) for i in range(MAX_CONSECUTIVE_FACTS)]
+    orch = Orchestrator(
+        _ScriptedModel(facts), _Mcp(), _state(max_iterations=MAX_CONSECUTIVE_FACTS),
+        vault=PrivacyVault("t"),
+    )
+    orch.run_phase("web")
+    assert len(orch.graph.facts()) == MAX_CONSECUTIVE_FACTS
+    assert orch.state.corrections == []
+
+
+def test_refused_facts_are_not_emitted_nor_stored():
+    obs = RecordingObserver()
+    facts = [_note(str(i)) for i in range(MAX_CONSECUTIVE_FACTS + 2)]
+    orch = _orch_with_scripted_model(facts + ["PHASE_COMPLETE"])
+    orch._observer = obs
+    orch.run_phase("web")
+    assert len([e for e in obs.events if e.kind == "fact"]) == MAX_CONSECUTIVE_FACTS
+    # aucun fact refusé n'est conservé (ni comme note de rejet) : seuls les i=0..MAX-1 existent
+    assert [f.data["i"] for f in orch.graph.facts()] == [str(i) for i in range(MAX_CONSECUTIVE_FACTS)]
+
+
+def test_note_spam_correction_is_served_to_the_model_on_the_next_turn():
+    n = MAX_CONSECUTIVE_FACTS + 1
+    facts = [_note(str(i)) for i in range(n)] + ["PHASE_COMPLETE"]
+    orch = _orch_with_scripted_model(facts)
+    orch.run_phase("web")
+    calls = orch._model.calls
+    # visible seulement APRÈS le fact refusé (le (n+1)-ième appel), jamais avant
+    assert not any(NOTE_SPAM_CORRECTION in m["content"] for c in calls[:n] for m in c)
+    assert any(NOTE_SPAM_CORRECTION in m["content"] for m in calls[n])
+
+
+def test_tool_execution_resets_the_fact_counter():
+    seq = (
+        [_note("a")] * MAX_CONSECUTIVE_FACTS
+        + [_FEROX]
+        + [_note("b"), "PHASE_COMPLETE"]
+    )
+    orch = _orch_with_scripted_model(seq)
+    orch.run_phase("web")
+    assert len(orch.graph.facts()) == MAX_CONSECUTIVE_FACTS + 1  # le dernier passe après reset
+
+
+def test_structured_tool_call_also_resets_the_fact_counter():
+    # chemin tool_use structuré (pas texte) : même ``_execute_tool``, même reset
+    orch = _orch_empty()
+    orch.state.consecutive_facts = MAX_CONSECUTIVE_FACTS
+    orch._execute_tool("whatweb", {"target": "URL_001"})
+    assert orch.state.consecutive_facts == 0
+
+
+def test_duplicate_tool_call_does_not_reset_the_fact_counter():
+    # un doublon n'est pas une action : il ne doit pas servir de passe-droit au spam de notes
+    orch = _orch_empty()
+    args = {"target": "URL_001"}
+    orch.state.executed_tool_sigs.add(f"whatweb:{json.dumps(args, sort_keys=True)}")
+    orch.state.consecutive_facts = MAX_CONSECUTIVE_FACTS
+    orch._execute_tool("whatweb", args)
+    assert orch.state.tool_history == []  # non exécuté
+    assert orch.state.consecutive_facts == MAX_CONSECUTIVE_FACTS
+
+
+def test_finding_resets_the_fact_counter():
+    seq = (
+        [_note("a")] * MAX_CONSECUTIVE_FACTS
+        + [_FINDING]
+        + [_note("b"), _FEROX, "PHASE_COMPLETE"]
+    )
+    orch = _orch_with_scripted_model(seq)
+    orch.run_phase("web")
+    assert len(orch.state.findings) == 1
+    assert len(orch.graph.facts()) == MAX_CONSECUTIVE_FACTS + 1  # le fact après le finding passe
+
+
+def test_facts_stay_refused_until_an_action_resets_the_counter():
+    # au-delà du plafond, CHAQUE fact supplémentaire est refusé (pas seulement le premier)
+    facts = [_note(str(i)) for i in range(MAX_CONSECUTIVE_FACTS + 5)]
+    orch = Orchestrator(
+        _ScriptedModel(facts), _Mcp(), _state(max_iterations=len(facts)), vault=PrivacyVault("t")
+    )
+    orch.run_phase("web")
+    assert len(orch.graph.facts()) == MAX_CONSECUTIVE_FACTS
+    assert orch.state.consecutive_facts == MAX_CONSECUTIVE_FACTS + 5
