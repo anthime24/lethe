@@ -133,6 +133,8 @@ class CampaignState:
     # Canal de correction : messages correctifs (textes statiques) poussés par les gardes de
     # discipline, injectés dans le prochain prompt puis vidés par run_phase.
     corrections: list[str] = field(default_factory=list)
+    # Signatures (nom + args canoniques) des appels d'outils déjà exécutés : G1 anti-doublon.
+    executed_tool_sigs: set[str] = field(default_factory=set)
 
 
 class Orchestrator:
@@ -277,9 +279,22 @@ class Orchestrator:
 
     def _execute_tool(self, tool_name: str, tool_args: dict) -> None:
         """Exécute un appel d'outil et émet les événements, que l'appel soit arrivé
-        structuré (``tool_calls``) ou en texte (``_parse_text_tool_call``)."""
+        structuré (``tool_calls``) ou en texte (``_parse_text_tool_call``).
+
+        G1 anti-doublon : un appel de même signature (outil + args canoniques) n'est pas ré-exécuté ;
+        il est tracé (``withheld=["duplicate"]``) et une correction redirige le modèle."""
+        sig = f"{tool_name}:{json.dumps(tool_args, sort_keys=True, ensure_ascii=False)}"
+        if sig in self.state.executed_tool_sigs:
+            self._emit("tool_call", tool=tool_name, args=tool_args, withheld=["duplicate"])
+            self.state.corrections.append(
+                "Cet appel d'outil est un doublon : même outil et mêmes arguments déjà exécutés. "
+                "Son résultat a déjà été obtenu plus tôt dans la campagne. Ne le relance pas : "
+                "exploite ce résultat ou passe à un autre outil ou à d'autres arguments."
+            )
+            return
         self._emit("tool_call", tool=tool_name, args=tool_args)
         result = self._mcp.run_tool(tool_name, tool_args)
+        self.state.executed_tool_sigs.add(sig)
         self.state.tool_history.append({
             "call": {"name": tool_name, "args": tool_args},
             "output": result.get("output", ""),
