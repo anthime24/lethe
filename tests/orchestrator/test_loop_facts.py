@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Intégration orchestrateur <-> FactGraph : routage des facts, injection du rendu, anti-éviction.
 
 Le modèle émet des facts (``{"kind", "data"}``) par le même canal JSON que les findings
@@ -104,6 +104,19 @@ def test_build_messages_injects_graph_render():
     orch.graph.add({"kind": "flag", "data": {"val": "FLAG_001"}}, orch._vault)
     msgs = orch._build_messages(_web_role())
     assert any("FLAG_001" in m["content"] for m in msgs)
+
+
+def test_build_messages_never_emits_consecutive_same_role_messages():
+    # Un template strict (ex. Foundation-Sec) renvoie 400 Bad Request sur deux messages de
+    # même rôle d'affilée. _build_messages empilait state+graphe (user,user) puis, en fin de
+    # liste, le dernier output d'outil (user) suivi du contrat (user). Les rôles doivent alterner
+    # quel que soit l'état : graphe présent et historique d'outils rempli.
+    orch = _orch_empty()
+    orch.graph.add({"kind": "flag", "data": {"val": "FLAG_001"}}, orch._vault)
+    for i in range(LOOP_TAIL):
+        orch.state.tool_history.append({"call": {"name": "nmap", "args": {"i": i}}, "output": "o" * 50})
+    roles = [m["role"] for m in orch._build_messages(_web_role())]
+    assert all(a != b for a, b in zip(roles, roles[1:])), roles
 
 
 def test_tool_rules_reappended_last_each_turn():  # Review Focus-adjacent, acceptance 6.8
@@ -248,10 +261,13 @@ def test_graph_message_is_structured_and_follows_the_state_summary():
     orch = _orch_empty()
     orch.graph.add({"kind": "host", "data": {"name": "HOST_INTERNAL_001"}}, orch._vault)
     msgs = orch._build_messages(_web_role())
-    idx = next(i for i, m in enumerate(msgs) if m["content"].startswith(GRAPH_HEADER))
-    assert msgs[idx]["role"] == "user" and idx == 2  # system, état, puis graphe
-    assert msgs[1]["content"].startswith("Phase:")
-    assert "[host]" in msgs[idx]["content"] and "HOST_INTERNAL_001" in msgs[idx]["content"]
+    # Après fusion des rôles, état + graphe forment l'unique message user qui suit le système.
+    assert msgs[0]["role"] == "system"
+    user_msg = msgs[1]
+    assert user_msg["role"] == "user"
+    assert user_msg["content"].startswith("Phase:")  # l'état d'abord
+    assert user_msg["content"].index("Phase:") < user_msg["content"].index(GRAPH_HEADER)  # puis le graphe
+    assert "[host]" in user_msg["content"] and "HOST_INTERNAL_001" in user_msg["content"]
 
 
 def test_empty_graph_injects_no_empty_section():
@@ -271,7 +287,10 @@ def test_high_value_facts_survive_a_crowded_graph_in_the_prompt():
     prompt = "\n".join(m["content"] for m in orch._build_messages(_web_role()))
     for marker in ("FLAG_001", "USER_001", "FILE_001"):
         assert marker in prompt
-    graph_msg = next(m["content"] for m in orch._build_messages(_web_role()) if m["content"].startswith(GRAPH_HEADER))
+    merged = next(m["content"] for m in orch._build_messages(_web_role()) if GRAPH_HEADER in m["content"])
+    # Isole la section graphe du message fusionné (bornée entre son en-tête et le contrat accolé).
+    graph_body = merged.split(GRAPH_HEADER, 1)[1].split(TOOL_USE_CONTRACT)[0]
+    graph_msg = GRAPH_HEADER + graph_body
     assert estimate_tokens(graph_msg) <= GRAPH_RENDER_MAX_TOKENS + estimate_tokens(GRAPH_HEADER) + 1
     assert "tronqué" in graph_msg  # le budget a bien joué : ce sont les moins précieux qui sautent
 
@@ -285,7 +304,8 @@ def test_contract_is_last_even_with_full_history_and_graph():
         orch.state.tool_history.append({"call": {"name": "nmap", "args": {"i": i}}, "output": "o" * 9000})
     orch.graph.add({"kind": "flag", "data": {"val": "FLAG_001"}}, orch._vault)
     msgs = orch._build_messages(_web_role())
-    assert msgs[-1] == {"role": "user", "content": TOOL_USE_CONTRACT}
+    # Le contrat reste en dernier ; fusionné au dernier output d'outil, il termine ce message user.
+    assert msgs[-1]["role"] == "user" and msgs[-1]["content"].endswith(TOOL_USE_CONTRACT)
     assert msgs[0]["role"] == "system"
 
 
@@ -324,5 +344,8 @@ def test_history_tail_and_output_cut_follow_the_shared_loop_constants():
     calls = [m for m in msgs if m["role"] == "assistant"]
     outputs = [m for m in msgs if m["content"].startswith("z")]
     assert len(calls) == LOOP_TAIL and len(outputs) == LOOP_TAIL
-    assert all(len(m["content"]) == LOOP_OUTPUT_CHARS for m in outputs)
+    # Chaque output est coupé à LOOP_OUTPUT_CHARS ; le dernier porte en plus le contrat fusionné.
+    assert all(m["content"][:LOOP_OUTPUT_CHARS] == "z" * LOOP_OUTPUT_CHARS for m in outputs)
+    assert all(len(m["content"]) == LOOP_OUTPUT_CHARS for m in outputs[:-1])
+    assert outputs[-1]["content"].endswith(TOOL_USE_CONTRACT)
     assert json.loads(calls[0]["content"])["args"]["i"] == 5  # les plus récents sont gardés

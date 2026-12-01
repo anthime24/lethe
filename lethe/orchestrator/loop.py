@@ -20,6 +20,28 @@ from lethe.orchestrator.roles import DEFAULT_ROLE, Role, load_role
 # Titre du message qui porte le rendu du FactGraph (mémoire de travail structurée).
 GRAPH_HEADER = "## Mémoire de travail (faits)\n"
 
+
+def _coalesce_same_role(messages: list[dict]) -> list[dict]:
+    """Fusionne les messages ADJACENTS de même rôle en un seul (contenus joints par ``\\n\\n``).
+
+    La construction du prompt empile par commodité plusieurs blocs ``user`` d'affilée
+    (résumé d'état + rendu du graphe, puis le dernier output d'outil suivi du contrat).
+    Les templates permissifs (qwen) tolèrent ces répétitions, mais un template à
+    alternance stricte (ex. Foundation-Sec) renvoie un 400 Bad Request. On garantit donc
+    l'alternance des rôles en sortie, sans rien perdre : l'ordre et le texte sont préservés,
+    seules les frontières de messages changent.
+    """
+    merged: list[dict] = []
+    for msg in messages:
+        if merged and merged[-1]["role"] == msg["role"]:
+            merged[-1] = {
+                "role": msg["role"],
+                "content": f"{merged[-1]['content']}\n\n{msg['content']}",
+            }
+        else:
+            merged.append(dict(msg))
+    return merged
+
 # Contrat d'usage des outils, ré-ajouté en DERNIER message à chaque tour : quand la fenêtre glisse
 # et évince le début du prompt, ces règles survivent. Reste compact (budget : marge graphe/KB du
 # préflight, cf. lethe.model.context.GRAPH_KB_MARGIN_TOKENS).
@@ -176,7 +198,8 @@ class Orchestrator:
 
         # Anti-éviction : le contrat d'usage des outils est toujours le dernier message.
         messages.append({"role": "user", "content": TOOL_USE_CONTRACT})
-        return messages
+        # Alternance stricte des rôles : un template strict refuse deux messages user d'affilée.
+        return _coalesce_same_role(messages)
 
     def _parse_finding(self, text: str) -> Finding | None:
         try:
