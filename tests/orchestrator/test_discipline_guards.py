@@ -36,10 +36,9 @@ def test_pending_correction_is_injected_as_user_before_contract():
     msgs = orch._build_messages(_web_role())
     contents = [m["content"] for m in msgs]
     assert any("CORRECTION_MARKER" in c for c in contents)
-    # la correction précède le contrat, et le contrat reste le dernier bloc
-    idx_corr = next(i for i, c in enumerate(contents) if "CORRECTION_MARKER" in c)
+    # la correction précède le contrat dans le bloc user final (fusionné par _coalesce_same_role)
     assert msgs[-1]["content"].endswith(TOOL_USE_CONTRACT)
-    assert idx_corr <= len(msgs) - 1
+    assert contents[-1].index("CORRECTION_MARKER") < contents[-1].index(TOOL_USE_CONTRACT)
     # alternance des rôles préservée
     roles = [m["role"] for m in msgs]
     assert all(a != b for a, b in zip(roles, roles[1:])), roles
@@ -310,7 +309,7 @@ def test_tool_execution_resets_the_fact_counter():
     assert len(orch.graph.facts()) == MAX_CONSECUTIVE_FACTS + 1  # le dernier passe après reset
 
 
-def test_structured_tool_call_also_resets_the_fact_counter():
+def test_execute_tool_resets_the_fact_counter():
     # chemin tool_use structuré (pas texte) : même ``_execute_tool``, même reset
     orch = _orch_empty()
     orch.state.consecutive_facts = MAX_CONSECUTIVE_FACTS
