@@ -57,6 +57,15 @@ TOOL_USE_CONTRACT = (
     "- When the phase is finished say PHASE_COMPLETE; to abort say STOP."
 )
 
+# G2 gating de phase : outils de découverte de contenu. Tant qu'aucun n'a été exécuté, la phase ne
+# peut pas se conclure (STOP / PHASE_COMPLETE sont refusés avec une correction).
+CONTENT_DISCOVERY_TOOLS = {"feroxbuster", "ffuf", "katana"}
+CONTENT_DISCOVERY_GATING_CORRECTION = (
+    "Tu ne peux pas conclure la phase : aucune découverte de contenu n'a encore été exécutée. "
+    "Lance d'abord un outil de découverte de contenu (par exemple feroxbuster) sur le token de "
+    "cible du scope, puis exploite ses résultats avant de conclure."
+)
+
 # Signaux de fin de phase (bornés au mot : ``STOPPED`` n'est pas un STOP). Ils ne servent qu'à
 # nommer la raison dans ``phase_end`` : ils ne décident pas de la terminaison.
 _STOP_RE = re.compile(r"\bSTOP\b")
@@ -135,6 +144,9 @@ class CampaignState:
     corrections: list[str] = field(default_factory=list)
     # Signatures (nom + args canoniques) des appels d'outils déjà exécutés : G1 anti-doublon.
     executed_tool_sigs: set[str] = field(default_factory=set)
+    # G2 : passe à True dès qu'un outil de CONTENT_DISCOVERY_TOOLS a réellement été exécuté
+    # (quel que soit son exit_code) ; tant qu'il est False, la clôture de phase est refusée.
+    content_discovery_done: bool = False
 
 
 class Orchestrator:
@@ -295,6 +307,10 @@ class Orchestrator:
         self._emit("tool_call", tool=tool_name, args=tool_args)
         result = self._mcp.run_tool(tool_name, tool_args)
         self.state.executed_tool_sigs.add(sig)
+        # G2 : l'outil de découverte de contenu a RÉELLEMENT tourné (chemin d'exécution réelle, après
+        # run_tool, quel que soit exit_code) : la porte de clôture s'ouvre, même si l'outil a échoué.
+        if tool_name in CONTENT_DISCOVERY_TOOLS:
+            self.state.content_discovery_done = True
         self.state.tool_history.append({
             "call": {"name": tool_name, "args": tool_args},
             "output": result.get("output", ""),
@@ -371,6 +387,13 @@ class Orchestrator:
             else:
                 reason = "unparsed_content"
                 end_extra["snippet"] = content[:_EVENT_SNIPPET_CHARS]
+            # G2 gating : STOP / PHASE_COMPLETE refusés tant qu'aucune découverte de contenu n'a
+            # tourné. ``unparsed_content`` n'est jamais gardé : un modèle parti en texte libre doit
+            # pouvoir terminer. La boucle reste bornée par ``max_iterations``.
+            if reason in {"stop", "phase_complete"} and not self.state.content_discovery_done:
+                self.state.corrections.append(CONTENT_DISCOVERY_GATING_CORRECTION)
+                reason = "max_iterations"
+                continue
             break
 
         # La phase n'est pas répétée dans ``data`` : elle est déjà portée par ``Event.phase`` (et

@@ -65,9 +65,14 @@ def _tool(name, args):
     return {"name": name, "args": args}
 
 
-def _orch(observer, model_script, max_iter=50, mcp=None):
+def _orch(observer, model_script, max_iter=50, mcp=None, discovered=False):
+    # ``discovered=True`` ouvre la porte G2 (découverte de contenu faite) : pour les tests qui
+    # portent sur la raison de clôture et non sur le gating.
     state = CampaignState(
-        scope=["URL_001"], target_description="test", max_iterations=max_iter
+        scope=["URL_001"],
+        target_description="test",
+        max_iterations=max_iter,
+        content_discovery_done=discovered,
     )
     return Orchestrator(
         _ScriptedModel(model_script), mcp or _ScriptedMcp(), state, observer=observer
@@ -251,7 +256,7 @@ def test_phase_end_unparsed_snippet_is_truncated():
 
 def test_phase_end_carries_counts_and_phase_via_event():
     obs = RecordingObserver()
-    orch = _orch(obs, ["PHASE_COMPLETE"])
+    orch = _orch(obs, ["PHASE_COMPLETE"], discovered=True)
     orch.run_phase("web")
     pe = _last(obs, "phase_end")
     assert pe.phase == orch.state.current_phase  # la phase vit sur l'Event, pas dans data
@@ -270,7 +275,7 @@ def test_phase_end_reason_max_iterations():
 
 def test_phase_end_reason_phase_complete():
     obs = RecordingObserver()
-    orch = _orch(obs, ["Tout est dit. PHASE_COMPLETE"])
+    orch = _orch(obs, ["Tout est dit. PHASE_COMPLETE"], discovered=True)
     orch.run_phase("web")
     pe = _last(obs, "phase_end")
     assert pe.data["reason"] == "phase_complete"
@@ -279,7 +284,7 @@ def test_phase_end_reason_phase_complete():
 
 def test_phase_end_reason_stop():
     obs = RecordingObserver()
-    orch = _orch(obs, ["STOP"])
+    orch = _orch(obs, ["STOP"], discovered=True)
     orch.run_phase("web")
     pe = _last(obs, "phase_end")
     assert pe.data["reason"] == "stop"

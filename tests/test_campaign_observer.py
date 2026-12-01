@@ -105,7 +105,10 @@ def test_campaign_end_emitted_with_findings_and_duration(monkeypatch):
     finding = json.dumps({"title": "Exposed admin on URL_001", "evidence": "GET URL_001/admin -> 200"})
     _patch_mcp(monkeypatch, _ScriptedMcp())
     res = run_campaign(
-        _SCOPE, model=_StubModel([_httpx(), finding, "PHASE_COMPLETE"]), observer=obs
+        # G2 : la phase ne se conclut qu'après un outil de découverte de contenu (feroxbuster).
+        _SCOPE,
+        model=_StubModel([{"name": "feroxbuster", "args": {"target": "URL_001"}}, finding, "PHASE_COMPLETE"]),
+        observer=obs,
     )
     end = [e for e in obs.events if e.kind == "campaign_end"]
     assert len(end) == 1 and obs.events[-1] is end[0]  # unique, et dernier événement
