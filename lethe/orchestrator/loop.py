@@ -51,11 +51,49 @@ TOOL_USE_CONTRACT = (
     "- Targets are OPAQUE TOKENS (e.g. URL_001, HOST_INTERNAL_002). Pass the EXACT token from "
     "Scope/Target as the tool's target argument. NEVER invent or guess a real hostname, domain, "
     "URL or IP (no 'example.com'): the system substitutes the real value at execution time.\n"
-    '- To report a finding, reply with ONLY this JSON: {"title": "...", "evidence": "..."}.\n'
-    '- To record a fact, reply with ONLY this JSON: {"kind": "host|service|cred|vuln|loot|flag|note", '
-    '"data": {"key": "value"}} (placeholders only).\n'
+    "- To report a finding, call the report_finding tool (title, evidence).\n"
+    "- To record a fact, call the record_fact tool (kind in "
+    "host|service|cred|vuln|loot|flag|note, data as key/value with placeholders only).\n"
     "- When the phase is finished say PHASE_COMPLETE; to abort say STOP."
 )
+
+# Reporting-as-a-tool : findings/facts émis par le canal de tool-calling (comme les autres outils),
+# plus seulement en contenu texte. Un modèle agentique pilote les outils par ce canal ; un appel
+# structuré court-circuite le contenu de la réponse (cf. run_phase), donc sans ces outils aucun
+# finding ne pouvait être émis. Le parse du contenu JSON reste en secours pour les modèles sans
+# function-calling natif. Ces deux outils sont traités dans l'orchestrateur (``_execute_tool``),
+# jamais envoyés à la toolbox MCP.
+REPORT_FINDING_TOOL = "report_finding"
+RECORD_FACT_TOOL = "record_fact"
+REPORTING_TOOL_SCHEMAS: list[dict] = [
+    {
+        "name": REPORT_FINDING_TOOL,
+        "description": "Report a validated finding. Call this once you have evidence of a vulnerability.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Short finding title"},
+                "evidence": {
+                    "type": "string",
+                    "description": "Proof: request/response, differential, or extracted data (placeholders only)",
+                },
+            },
+            "required": ["title", "evidence"],
+        },
+    },
+    {
+        "name": RECORD_FACT_TOOL,
+        "description": "Record a fact into working memory (host, service, credential, vuln, loot, flag or note).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "description": "host|service|cred|vuln|loot|flag|note"},
+                "data": {"type": "object", "description": "Key/value details, placeholders only"},
+            },
+            "required": ["kind", "data"],
+        },
+    },
+]
 
 # G2 gating de phase : outils de découverte de contenu. Tant qu'aucun n'a été exécuté, la phase ne
 # peut pas se conclure (STOP / PHASE_COMPLETE sont refusés avec une correction).
@@ -302,12 +340,45 @@ class Orchestrator:
             return (name, args)
         return None
 
+    def _register_finding(self, finding: Finding) -> None:
+        """Enregistre un finding, quel que soit son canal (outil ``report_finding`` ou contenu JSON)."""
+        self.state.findings.append(finding)
+        self.state.consecutive_facts = 0  # G3 : un finding est un progrès, la série de facts repart à zéro
+        self._emit(
+            "finding",
+            title=finding.title,
+            status=finding.status.value,
+            severity=finding.severity.value,
+        )
+
+    def _register_fact(self, draft: dict) -> None:
+        """Enregistre un fact (outil ``record_fact`` ou contenu JSON) avec le plafond anti-note-spam (G3).
+
+        ``fact_kind`` et non ``kind`` dans l'événement : ``kind`` est le paramètre d'``Event.now``."""
+        self.state.consecutive_facts += 1
+        if self.state.consecutive_facts > MAX_CONSECUTIVE_FACTS:
+            self.state.corrections.append(NOTE_SPAM_CORRECTION)
+            return
+        fact = self.graph.add(draft, self._vault)  # garde puis stocke ; ne lève jamais
+        self._emit("fact", fact_kind=fact.kind, id=fact.id)
+
     def _execute_tool(self, tool_name: str, tool_args: dict) -> None:
         """Exécute un appel d'outil et émet les événements, que l'appel soit arrivé
         structuré (``tool_calls``) ou en texte (``_parse_text_tool_call``).
 
         G1 anti-doublon : un appel de même signature (outil + args canoniques) n'est pas ré-exécuté ;
-        il est tracé (``withheld=["duplicate"]``) et une correction redirige le modèle."""
+        il est tracé (``withheld=["duplicate"]``) et une correction redirige le modèle.
+
+        Reporting-as-a-tool : ``report_finding`` / ``record_fact`` sont interceptés ici (avant G1 et
+        avant la toolbox) et routés vers l'état de campagne ; ils ne sont jamais exécutés par le MCP."""
+        if tool_name == REPORT_FINDING_TOOL:
+            self._register_finding(
+                qualify({"title": tool_args.get("title", ""), "evidence": tool_args.get("evidence", "")})
+            )
+            return
+        if tool_name == RECORD_FACT_TOOL:
+            self._register_fact({"kind": tool_args.get("kind", ""), "data": tool_args.get("data", {})})
+            return
         sig = f"{tool_name}:{json.dumps(tool_args, sort_keys=True, ensure_ascii=False)}"
         if sig in self.state.executed_tool_sigs:
             self._emit("tool_call", tool=tool_name, args=tool_args, withheld=["duplicate"])
@@ -343,7 +414,7 @@ class Orchestrator:
     def run_phase(self, role_name: str) -> list[Finding]:
         role = load_role(role_name)
         self.state.current_phase = role.phase
-        phase_findings: list[Finding] = []
+        findings_start = len(self.state.findings)  # le retour = les findings ajoutés DANS cette phase
         self._emit("phase_start")
         # Raison de sortie par défaut : la boucle s'épuise. Les sorties anticipées la remplacent.
         reason = "max_iterations"
@@ -355,7 +426,7 @@ class Orchestrator:
             messages = self._build_messages(role)
             # Les corrections en attente viennent d'être injectées : on les consomme (une seule fois).
             self.state.corrections.clear()
-            tools = self._mcp.list_tools()
+            tools = self._mcp.list_tools() + REPORTING_TOOL_SCHEMAS
             response = self._model.complete(messages, tools=tools)
 
             if hasattr(response, "tool_use") and response.tool_use:
@@ -369,30 +440,16 @@ class Orchestrator:
 
             # Parser D'ABORD : un serveur réel renvoie finish_reason="stop" pour toute réponse
             # texte normale, donc ``stop_reason`` ne dit rien de la fin de phase et n'est jamais lu.
+            # Secours : findings/facts émis en contenu texte JSON (modèles sans function-calling natif).
+            # Le canal privilégié est l'outil report_finding / record_fact (cf. REPORTING_TOOL_SCHEMAS).
             finding = self._parse_finding(content)
             if finding:
-                self.state.findings.append(finding)
-                phase_findings.append(finding)
-                self.state.consecutive_facts = 0  # G3 : un finding est un progrès, il remet la série à zéro
-                self._emit(
-                    "finding",
-                    title=finding.title,
-                    status=finding.status.value,
-                    severity=finding.severity.value,
-                )
+                self._register_finding(finding)
                 continue
 
             draft = self._parse_fact(content)
             if draft is not None:
-                # G3 anti-note-spam : au-delà de MAX_CONSECUTIVE_FACTS facts d'affilée (sans outil ni
-                # finding), le fact n'est pas ajouté au graphe ; le modèle est redirigé vers l'action.
-                self.state.consecutive_facts += 1
-                if self.state.consecutive_facts > MAX_CONSECUTIVE_FACTS:
-                    self.state.corrections.append(NOTE_SPAM_CORRECTION)
-                    continue
-                fact = self.graph.add(draft, self._vault)  # garde puis stocke ; ne lève jamais
-                # ``fact_kind`` et non ``kind`` : ``kind`` est le paramètre d'``Event.now``.
-                self._emit("fact", fact_kind=fact.kind, id=fact.id)
+                self._register_fact(draft)
                 continue
 
             text_call = self._parse_text_tool_call(content)
@@ -428,7 +485,7 @@ class Orchestrator:
             reason=reason,
             **end_extra,
         )
-        return phase_findings
+        return self.state.findings[findings_start:]
 
     def run_campaign(self) -> list[Finding]:
         all_findings: list[Finding] = []

@@ -312,8 +312,10 @@ def test_contract_is_last_even_with_full_history_and_graph():
 def test_contract_covers_tools_findings_facts_and_stop_words():
     low = TOOL_USE_CONTRACT.lower()
     assert "tool" in low
-    assert '"title"' in TOOL_USE_CONTRACT and '"evidence"' in TOOL_USE_CONTRACT
-    assert '"kind"' in TOOL_USE_CONTRACT and '"data"' in TOOL_USE_CONTRACT
+    # Reporting-as-a-tool : le contrat oriente vers les outils report_finding / record_fact
+    # (canal de tool-calling), et nomme leurs champs.
+    assert "report_finding" in TOOL_USE_CONTRACT and "title" in low and "evidence" in low
+    assert "record_fact" in TOOL_USE_CONTRACT and "kind" in low and "data" in low
     assert "PHASE_COMPLETE" in TOOL_USE_CONTRACT and "STOP" in TOOL_USE_CONTRACT
 
 
