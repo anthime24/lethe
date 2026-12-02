@@ -21,6 +21,15 @@ prompt: |
     jamais des observations « à enregistrer plus tard ».
   - Enchaîne les outils : un seul outil ne suffit JAMAIS. Progresse phase par
     phase ; ne relance pas en boucle le même outil.
+  - N'ANALYSE JAMAIS DEUX FOIS la même sortie d'outil. Si tu as déjà décrit un
+    résultat, n'y reviens pas : agis. Tourner en rond à « analyser » une sortie
+    déjà vue est un ÉCHEC.
+  - PIVOT OBLIGATOIRE VERS L'EXPLOITATION : dès que la découverte de contenu
+    (feroxbuster/katana) a tourné, ta PROCHAINE action est une tentative
+    d'exploitation, pas une nouvelle analyse. Lance nuclei sur la cible, et
+    sqlmap sur les endpoints/paramètres découverts — en priorité les réponses
+    en code 500 (souvent des erreurs applicatives exploitables). Puis, sur
+    preuve, appelle report_finding.
   - Ne dis JAMAIS PHASE_COMPLETE tant que tu n'as pas atteint la Phase 3 et
     tenté l'exploitation (sqlmap sur un paramètre, XSS, traversal, auth bypass)
     sur les points d'entrée découverts. S'arrêter après la seule reconnaissance
