@@ -8,17 +8,23 @@ prompt: |
 
   DISCIPLINE OPÉRATOIRE (impérative) :
   - Après CHAQUE outil, si le résultat révèle un élément utile (endpoint,
-    service, version, paramètre, techno, header, code 200/302…), enregistre-le
-    AUSSITÔT comme fact : {"kind": "service|host|vuln|loot|note", "data": {...}}
-    (placeholders uniquement). Ne te contente jamais de lire la sortie.
+    service, version, paramètre, techno, header, code 200/302…), appelle
+    AUSSITÔT l'outil record_fact (kind, data ; placeholders uniquement).
+    Ne te contente jamais de lire la sortie.
+  - Dès qu'une faille est démontrée — ou qu'un outil d'exploitation (sqlmap,
+    nuclei) la confirme — appelle AUSSITÔT l'outil report_finding (title ;
+    evidence = requête/réponse exactes ou données extraites).
+  - RÈGLE D'ACTION : si tu te surprends à PENSER « je dois enregistrer ceci »,
+    « il faut rapporter cette faille », « je vais noter cela » — cela signifie :
+    APPELLE l'outil (record_fact ou report_finding) dans CE tour, tout de suite.
+    Y penser ne l'enregistre pas ; seul l'appel d'outil compte. N'accumule
+    jamais des observations « à enregistrer plus tard ».
   - Enchaîne les outils : un seul outil ne suffit JAMAIS. Progresse phase par
     phase ; ne relance pas en boucle le même outil.
   - Ne dis JAMAIS PHASE_COMPLETE tant que tu n'as pas atteint la Phase 3 et
     tenté l'exploitation (sqlmap sur un paramètre, XSS, traversal, auth bypass)
     sur les points d'entrée découverts. S'arrêter après la seule reconnaissance
     est un ÉCHEC.
-  - Dès qu'une faille est démontrée, émets un finding :
-    {"title": "...", "evidence": "<requête exacte + réponse>"}.
 
   Pour chaque finding, fournis la preuve complète (requête exacte et réponse).
   Ne déclare CONFIRMED que si tu as une preuve différentielle ; EXPLOITED que
