@@ -12,7 +12,13 @@ from lethe.campaign import Scope, run_campaign
 from lethe.memory.longterm import LongTermMemory
 from lethe.model.client import ModelClient
 from lethe.model.context import ContextBudgetError
-from lethe.observability.observer import ConsoleObserver, FanoutObserver, JsonlObserver, Observer
+from lethe.observability.observer import (
+    ConsoleObserver,
+    FanoutObserver,
+    JournalObserver,
+    JsonlObserver,
+    Observer,
+)
 from lethe.report import build_report
 
 
@@ -46,9 +52,15 @@ def main() -> None:
         "--events", type=Path, default=None,
         help="Journal d'événements JSONL (défaut : le rapport avec le suffixe .events.jsonl)",
     )
+    parser.add_argument(
+        "--journal", type=Path, default=None,
+        help="Journal de campagne lisible (markdown, écrit au fil de l'eau ; défaut : le rapport "
+             "avec le suffixe .journal.md). Montre actions + raisonnement du modèle, phase par phase.",
+    )
 
     args = parser.parse_args()
     events_path: Path = args.events or args.report.with_suffix(".events.jsonl")
+    journal_path: Path = args.journal or args.report.with_suffix(".journal.md")
 
     scope_data = json.loads(args.scope.read_text())
     scope = Scope(
@@ -77,6 +89,7 @@ def main() -> None:
                 verbose=args.verbose, events_path=events_path, report_path=args.report,
             ))
         sinks.append(JsonlObserver(events_path))
+        sinks.append(JournalObserver(journal_path))
         observer = FanoutObserver(sinks)
 
         try:
@@ -96,6 +109,7 @@ def main() -> None:
         report = build_report(result, result.vault)
         args.report.write_text(report, encoding="utf-8")
         print(f"\nRapport écrit dans {args.report}")
+        print(f"Journal lisible : {journal_path}")
         print(f"Findings : {len(result.findings)}")
         print(f"Leçons : {result.lessons_distilled} stockées, {result.lessons_rejected} rejetées")
 

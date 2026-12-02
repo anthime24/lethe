@@ -130,6 +130,21 @@ def _strip_reasoning(text: str) -> str:
     out = _THINK_OPEN_RE.sub("", out)
     return out.strip()
 
+
+_THINK_EXTRACT_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+_THINK_OPEN_EXTRACT_RE = re.compile(r"<think>(.*)$", re.DOTALL | re.IGNORECASE)
+
+
+def _extract_reasoning(text: str) -> str:
+    """Inverse de ``_strip_reasoning`` : renvoie le texte des blocs <think> (fermés + tail non fermé),
+    sans les balises, concaténé ; "" s'il n'y en a pas. Sert à capter le raisonnement d'un modèle
+    qui l'émet dans le contenu plutôt que dans un champ dédié."""
+    parts = [m for m in _THINK_EXTRACT_RE.findall(text)]
+    tail = _THINK_OPEN_EXTRACT_RE.search(_THINK_EXTRACT_RE.sub("", text))
+    if tail:
+        parts.append(tail.group(1))
+    return "\n".join(p.strip() for p in parts if p.strip()).strip()
+
 # Longueur maximale (caractères) des extraits de sortie/contenu portés par les événements.
 _EVENT_SNIPPET_CHARS = 200
 
@@ -428,6 +443,15 @@ class Orchestrator:
             self.state.corrections.clear()
             tools = self._mcp.list_tools() + REPORTING_TOOL_SCHEMAS
             response = self._model.complete(messages, tools=tools)
+
+            # Capture du raisonnement (deux canaux : champ dédié, ou blocs <think> dans le contenu).
+            # Émis AVANT l'action pour que le journal montre « la pensée puis le geste ». Passe par
+            # ``_redact`` (texte modèle). Un modèle sans raisonnement n'émet rien.
+            reasoning_text = (getattr(response, "reasoning", "") or "").strip()
+            if not reasoning_text:
+                reasoning_text = _extract_reasoning(getattr(response, "content", "") or "")
+            if reasoning_text:
+                self._emit("reasoning", text=reasoning_text)
 
             if hasattr(response, "tool_use") and response.tool_use:
                 tool_call = response.tool_use

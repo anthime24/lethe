@@ -24,6 +24,7 @@ class ModelResponse:
     tool_use: dict | None = None
     stop_reason: str = "end_turn"
     usage: dict = field(default_factory=dict)
+    reasoning: str = ""  # raisonnement exposé par certains serveurs (ex. Ollama/qwen3.5) ; "" sinon
 
 
 class ModelClient:
@@ -120,6 +121,7 @@ class ModelClient:
             tool_use=tool_use,
             stop_reason=stop_reason,
             usage=data.get("usage", {}),
+            reasoning=message.get("reasoning", "") or "",
         )
 
     def close(self) -> None:

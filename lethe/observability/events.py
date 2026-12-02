@@ -10,6 +10,7 @@ from typing import Any
 EVENT_KINDS: frozenset[str] = frozenset(
     {
         "phase_start",
+        "reasoning",
         "tool_call",
         "tool_result",
         "finding",

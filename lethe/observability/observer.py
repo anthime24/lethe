@@ -279,3 +279,66 @@ class ConsoleObserver:
         if where:
             lines.append("  ·  ".join(where))
         return "\n".join(lines)
+
+
+class JournalObserver:
+    """Journal de campagne lisible, écrit au fil de l'eau (tailable pendant le run).
+
+    Rend chaque événement — action (tool_call/result, fact, finding, phase) ET raisonnement du
+    modèle (``reasoning``) — en une ligne markdown, groupée par phase. Le raisonnement est tronqué
+    (``reasoning_limit``) pour rester lisible ; le JSONL en garde la version complète. Écrit +
+    ``flush`` à chaque événement, pour que le fichier soit lisible avant la fin de la campagne."""
+
+    def __init__(self, path: str | Path, reasoning_limit: int = 300) -> None:
+        self._fh = open(path, "w", encoding="utf-8")
+        self._limit = reasoning_limit
+        self._fh.write("# Journal de campagne — Léthé\n")
+        self._fh.flush()
+
+    def emit(self, event: Event) -> None:
+        line = self._format(event)
+        if line:
+            self._fh.write(line + "\n")
+            self._fh.flush()
+
+    def close(self) -> None:
+        self._fh.close()
+
+    def _format(self, event: Event) -> str:
+        d = event.data
+        kind = event.kind
+        it = event.iteration
+        if kind == "phase_start":
+            return f"\n## Phase : {event.phase}\n"
+        if kind == "reasoning":
+            return f"[{it}] 💭 {_one_line(d.get('text', ''), self._limit)}"
+        if kind == "tool_call":
+            suffix = "  (doublon bloqué)" if d.get("withheld") else ""
+            return f"[{it}] 🔧 {d.get('tool', '?')}({_fmt_args(d.get('args'))}){suffix}"
+        if kind == "tool_result":
+            code = d.get("exit_code")
+            timed_out = bool(d.get("timed_out"))
+            mark = "✓" if code == 0 and not timed_out else "✗"
+            extra = " (timeout)" if timed_out else ""
+            return f"[{it}]    ← {d.get('tool', '?')} {mark}{extra}"
+        if kind == "fact":
+            label = f"{d.get('fact_kind') or d.get('type') or ''} {d.get('id', '')}".strip()
+            return f"[{it}] 📝 fact: {_one_line(label or '?', 120)}"
+        if kind == "finding":
+            return (
+                f"[{it}] 🎯 FINDING: {_one_line(d.get('title', '?'), 120)} "
+                f"({d.get('status', '?')}, {d.get('severity', '?')})"
+            )
+        if kind == "phase_end":
+            return (
+                f"[{it}] — fin {event.phase} : {d.get('findings', 0)} findings, "
+                f"{d.get('facts', 0)} facts ({d.get('reason', '?')})"
+            )
+        if kind == "campaign_end":
+            return (
+                f"\n---\n**Campagne terminée** — {d.get('findings', '?')} findings, "
+                f"{d.get('duration_s', '?')}s"
+            )
+        if kind in ("refused", "error"):
+            return f"[{it}] ✖ {kind}: {_one_line(d.get('message', '?'), 200)}"
+        return ""  # kind non rendu (jamais d'exception)

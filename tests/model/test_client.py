@@ -60,3 +60,17 @@ def test_success_first_try_no_retry():
     c = _client([_ok("once")])
     assert c.complete([{"role": "user", "content": "x"}]).content == "once"
     assert c._posted["n"] == 1
+
+
+def test_reasoning_field_is_read_from_message():
+    resp = httpx.Response(200, json={
+        "choices": [{"message": {"content": "", "reasoning": "je réfléchis à la cible"}, "finish_reason": "stop"}],
+        "usage": {},
+    })
+    c = _client([resp])
+    assert c.complete([{"role": "user", "content": "x"}]).reasoning == "je réfléchis à la cible"
+
+
+def test_reasoning_absent_defaults_to_empty():
+    c = _client([_ok("hi")])
+    assert c.complete([{"role": "user", "content": "x"}]).reasoning == ""
