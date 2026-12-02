@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Garde anti-fuite des facts : verify_fact_text (frontière de confidentialité).
 
 Acceptation adversariale + fuzz, pas seulement nominale : aucune valeur réelle ne doit

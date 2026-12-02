@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """FactGraph : mémoire de travail typée du modèle (hôtes, services, creds, vulns, loot, flags).
 
 Le modèle émet des facts en forme placeholder via le canal findings JSON ; ``FactGraph.add`` les

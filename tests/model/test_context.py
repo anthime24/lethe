@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests du module context (estimation tokens, troncature)."""
 
 from lethe.model.context import estimate_tokens, summarize_tool_output, truncate_output

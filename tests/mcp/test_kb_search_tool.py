@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests de l'outil MCP ``kb_search`` : lecture locale de la KnowledgeBase hors guard.
 
 Propriété de sécurité critique (Review-Focus #3) : un outil ``local`` court-circuite

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Command Gateway : réhydratation sûre au bord d'exécution, re-tokenisation de la sortie, exfiltration.
 
 Le modèle ne voit que des placeholders. Le gateway est le seul endroit où une valeur réelle rentre

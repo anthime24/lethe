@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Client modèle OpenAI-compatible (vLLM, Ollama, etc.)."""
 
 from __future__ import annotations

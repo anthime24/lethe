@@ -28,3 +28,6 @@ venv/
 .aider.chat.history.md
 .aider.input.history
 .aider.tags.cache.v*/
+
+# Worktrees (SDD isolation)
+.worktrees/

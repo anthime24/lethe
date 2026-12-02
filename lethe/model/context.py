@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Gestion du budget token et résumé de sorties d'outils."""
 
 from __future__ import annotations

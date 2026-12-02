@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Câblage de l'observabilité dans ``run_campaign`` + preuve anti-fuite du JSONL.
 
 Modèle et MCP scriptés, ``tmp_path`` pour les journaux : aucun accès réseau. Le test central

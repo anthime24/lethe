@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """FactGraph : mémoire de travail typée, gardée par verify_fact_text, rendu borné.
 
 Au-delà du nominal : un fact qui fuit est dégradé en note (jamais d'exception, jamais la valeur

@@ -1,0 +1,24 @@
+Léthé — Plateforme de pentest autonome souveraine pilotée par IA locale
+Copyright (C) 2026 Antonin Amouyal
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or (at your
+option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+---
+
+Le détenteur du droit d'auteur (copyright holder) de ce projet est
+Antonin Amouyal. La licence AGPL-3.0 accorde à autrui le droit d'utiliser,
+d'étudier, de modifier et de redistribuer ce logiciel sous les mêmes
+conditions ; elle ne transfère PAS la propriété. Toute œuvre dérivée, y
+compris une utilisation en tant que service réseau, doit rester sous
+licence AGPL-3.0 et en rendre le code source disponible.

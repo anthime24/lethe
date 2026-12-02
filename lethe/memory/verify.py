@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Filtre anti-fuite : vérifie qu'aucune valeur réelle ne survit dans les leçons et les facts.
 
 Utilise detect() de lethe.gateway.tokenizer pour scanner chaque texte candidat. Les leçons

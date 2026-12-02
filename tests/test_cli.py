@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests du câblage CLI : --num-ctx, refus propre du préflight, flags d'observabilité."""
 
 import json

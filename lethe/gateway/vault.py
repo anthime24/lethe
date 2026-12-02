@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Vault éphémère : valeurs sensibles chiffrées en RAM, placeholders déterministes, TTL.
 
 Le vault associe chaque valeur réelle sensible (IP, hôte, identifiants...) à un placeholder

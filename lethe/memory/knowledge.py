@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """KnowledgeBase : bibliothèque de techniques générique, hors-ligne, interrogée par mot-clé.
 
 Référentiel clean-room au niveau OWASP/HackTricks : CE QU'est une classe de faiblesse, COMMENT la

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Recette de l'image toolbox web : construit `lethe-toolbox:dev` puis vérifie que chaque
 outil du sous-ensemble web répond dans un conteneur isolé (sans réseau)."""
 

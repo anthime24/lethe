@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Génération du rapport — SEUL endroit où les valeurs sont réhydratées pour l'humain."""
 
 from __future__ import annotations

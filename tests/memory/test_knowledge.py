@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """KnowledgeBase : bibliothèque de techniques générique, hors-ligne, interrogée par mot-clé.
 
 Au-delà du nominal (search/get) : la garde de confidentialité, aucune entrée de seed ne doit

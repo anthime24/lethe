@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tokeniseur : détecte les valeurs sensibles d'un texte, les remplace par des placeholders.
 
 Détection automatique (``detect`` / ``tokenize``) : URL, e-mail, IPv4, IPv6, domaine, chemin.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Corpus de confidentialité : aller-retour tokenise -> process_command -> sanitize_output.
 
 Chaque ligne simule une étape de campagne : un texte brut contenant des valeurs réelles (saisie de
