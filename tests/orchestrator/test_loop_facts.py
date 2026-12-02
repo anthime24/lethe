@@ -132,7 +132,7 @@ def test_tool_rules_reappended_last_each_turn():  # Review Focus-adjacent, accep
 
 def test_fact_continues_the_loop_and_is_visible_next_turn():
     model = _ScriptedModel(['{"kind":"cred","data":{"user":"USER_001"}}', "STOP"])
-    orch = Orchestrator(model, _Mcp(), _state(content_discovery_done=True), vault=PrivacyVault("t"))
+    orch = Orchestrator(model, _Mcp(), _state(gate_satisfied=True), vault=PrivacyVault("t"))
     orch.run_phase("web")
     assert len(model.calls) == 2  # le fact n'a pas arrêté la phase
     assert not any("USER_001" in m["content"] for m in model.calls[0])
@@ -161,7 +161,7 @@ def test_finding_wins_when_a_json_has_both_shapes():
 def test_leaking_fact_is_degraded_and_never_reaches_the_prompt():
     leak = '{"kind":"cred","data":{"host":"10.0.0.9"}}'
     model = _ScriptedModel([leak, "STOP"])
-    orch = Orchestrator(model, _Mcp(), _state(content_discovery_done=True), vault=PrivacyVault("t"))
+    orch = Orchestrator(model, _Mcp(), _state(gate_satisfied=True), vault=PrivacyVault("t"))
     orch.run_phase("web")  # ne lève pas, ne stoppe pas la campagne
     assert orch.graph.facts("cred") == [] and orch.graph.facts("note")
     assert len(model.calls) == 2
@@ -178,11 +178,12 @@ def test_no_vault_still_builds_a_working_guarded_graph():
     assert orch.graph.facts("cred") == []  # la garde (IP littérale) s'applique même sans vault
 
 
-def test_plain_text_still_ends_the_phase():
+def test_plain_text_does_not_end_the_phase():
+    # Nouveau contrat : un texte non parsé ne clôt plus la phase (il est corrigé, la boucle continue).
     model = _ScriptedModel(["je ne sais pas quoi faire"])
-    orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
-    assert orch.run_phase("web") == []
-    assert len(model.calls) == 1
+    orch = Orchestrator(model, _Mcp(), _state(max_iterations=3), vault=PrivacyVault("t"))
+    assert orch.run_phase("web") == []       # aucun finding
+    assert len(model.calls) == 3             # tourne jusqu'à max_iterations au lieu de sortir au 1er tour
 
 
 # --- Terminaison : indépendante de stop_reason, mots-clés bornés -------------------------------
@@ -194,7 +195,7 @@ def test_fact_with_real_server_stop_reason_is_routed_not_dropped():
     model = _ScriptedModel(
         ['{"kind":"service","data":{"host":"HOST_INTERNAL_001"}}', "STOP"], stop_reason=_SERVER_STOP
     )
-    orch = Orchestrator(model, _Mcp(), _state(content_discovery_done=True), vault=PrivacyVault("t"))
+    orch = Orchestrator(model, _Mcp(), _state(gate_satisfied=True), vault=PrivacyVault("t"))
     orch.run_phase("web")
     assert [f.data["host"] for f in orch.graph.facts("service")] == ["HOST_INTERNAL_001"]
     assert len(model.calls) == 2  # le fact n'a pas terminé la phase
@@ -204,7 +205,7 @@ def test_finding_with_real_server_stop_reason_is_routed_not_dropped():
     model = _ScriptedModel(
         ['{"title":"XSS","evidence":"PLACEHOLDER_001 reflects"}', "STOP"], stop_reason=_SERVER_STOP
     )
-    orch = Orchestrator(model, _Mcp(), _state(content_discovery_done=True), vault=PrivacyVault("t"))
+    orch = Orchestrator(model, _Mcp(), _state(gate_satisfied=True), vault=PrivacyVault("t"))
     orch.run_phase("web")
     assert len(orch.state.findings) == 1 and orch.graph.facts() == []
     assert len(model.calls) == 2
@@ -214,7 +215,7 @@ def test_fact_value_containing_stopped_does_not_end_the_phase():
     stopped = '{"kind":"note","data":{"x":"scan STOPPED at login"}}'
     host = '{"kind":"host","data":{"name":"HOST_INTERNAL_001"}}'
     model = _ScriptedModel([stopped, host, "STOP"])
-    orch = Orchestrator(model, _Mcp(), _state(content_discovery_done=True), vault=PrivacyVault("t"))
+    orch = Orchestrator(model, _Mcp(), _state(gate_satisfied=True), vault=PrivacyVault("t"))
     orch.run_phase("web")
     assert [f.data["x"] for f in orch.graph.facts("note")] == ["scan STOPPED at login"]
     assert orch.graph.facts("host")  # le tour suivant a bien eu lieu
@@ -224,7 +225,7 @@ def test_fact_value_containing_stopped_does_not_end_the_phase():
 def test_finding_mentioning_nonstop_does_not_end_the_phase():
     finding = '{"title":"NONSTOP retries","evidence":"PLACEHOLDER_001 PHASE_COMPLETEX"}'
     model = _ScriptedModel([finding, "STOP"])
-    orch = Orchestrator(model, _Mcp(), _state(content_discovery_done=True), vault=PrivacyVault("t"))
+    orch = Orchestrator(model, _Mcp(), _state(gate_satisfied=True), vault=PrivacyVault("t"))
     orch.run_phase("web")
     assert len(orch.state.findings) == 1 and len(model.calls) == 2
 
@@ -233,17 +234,18 @@ def test_end_signals_end_the_phase_whatever_the_stop_reason():
     for content in ("STOP", "PHASE_COMPLETE", "Tout est fait. PHASE_COMPLETE.", "Je dois STOP ici"):
         for reason in ("end_turn", _SERVER_STOP):
             model = _ScriptedModel([content, '{"kind":"host","data":{"name":"HOST_INTERNAL_001"}}'], stop_reason=reason)
-            orch = Orchestrator(model, _Mcp(), _state(content_discovery_done=True), vault=PrivacyVault("t"))
+            orch = Orchestrator(model, _Mcp(), _state(gate_satisfied=True), vault=PrivacyVault("t"))
             orch.run_phase("web")
             assert len(model.calls) == 1 and orch.graph.facts() == [], (content, reason)
 
 
-def test_unparseable_non_signal_text_still_ends_the_phase():
+def test_unparseable_text_does_not_end_phase_and_next_fact_is_processed():
+    # Le texte non parsé ne clôt plus la phase : le tour suivant (un fact) est bien traité.
     for reason in ("end_turn", _SERVER_STOP):
         model = _ScriptedModel(["je réfléchis encore", '{"kind":"host","data":{"name":"HOST_INTERNAL_001"}}'], stop_reason=reason)
-        orch = Orchestrator(model, _Mcp(), _state(), vault=PrivacyVault("t"))
+        orch = Orchestrator(model, _Mcp(), _state(max_iterations=5), vault=PrivacyVault("t"))
         orch.run_phase("web")
-        assert len(model.calls) == 1 and orch.graph.facts() == []
+        assert len(model.calls) >= 2 and len(orch.graph.facts()) == 1
 
 
 def test_max_iterations_still_caps_a_model_that_never_stops():

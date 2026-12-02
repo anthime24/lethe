@@ -105,18 +105,21 @@ def test_campaign_end_emitted_with_findings_and_duration(monkeypatch):
     finding = json.dumps({"title": "Exposed admin on URL_001", "evidence": "GET URL_001/admin -> 200"})
     _patch_mcp(monkeypatch, _ScriptedMcp())
     res = run_campaign(
-        # G2 : la phase ne se conclut qu'après un outil de découverte de contenu (feroxbuster).
+        # Campagne à 2 phases : recon (gardée par feroxbuster) puis exploit (gardée par nuclei).
         _SCOPE,
-        model=_StubModel([{"name": "feroxbuster", "args": {"target": "URL_001"}}, finding, "PHASE_COMPLETE"]),
+        model=_StubModel([
+            {"name": "feroxbuster", "args": {"target": "URL_001"}}, finding, "PHASE_COMPLETE",  # recon
+            {"name": "nuclei", "args": {"target": "URL_001"}}, "PHASE_COMPLETE",  # exploit
+        ]),
         observer=obs,
     )
     end = [e for e in obs.events if e.kind == "campaign_end"]
     assert len(end) == 1 and obs.events[-1] is end[0]  # unique, et dernier événement
-    assert end[0].data["findings"] == len(res.findings) == 1
+    assert end[0].data["findings"] == len(res.findings) == 1  # le finding de la recon persiste
     assert isinstance(end[0].data["duration_s"], int) and end[0].data["duration_s"] >= 0
     # Phase/itération courantes portées par l'Event, jamais dupliquées dans data (clés réservées).
     assert set(end[0].data) == {"findings", "duration_s"}
-    assert end[0].iteration == 3
+    assert end[0].iteration == 2  # dernière itération de la phase exploit (budget par phase)
 
 
 def test_campaign_end_not_emitted_when_the_campaign_raises(monkeypatch):

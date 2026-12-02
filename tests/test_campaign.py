@@ -156,7 +156,7 @@ class TestCampaign:
 
         scope = Scope(targets=["http://10.0.0.5:3000"], credentials={"admin": secret})
         run_campaign(scope=scope, model=FactModel(), max_iterations=3, guard=FakeGuard())
-        assert len(seen) == 2  # le fact n'a pas arrêté la phase
+        assert len(seen) >= 2  # le fact n'a pas arrêté la phase (la boucle continue ; 2 phases)
         assert not any(secret in m["content"] for call in seen for m in call)
 
 

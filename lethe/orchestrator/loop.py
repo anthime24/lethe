@@ -104,6 +104,35 @@ CONTENT_DISCOVERY_GATING_CORRECTION = (
     "cible du scope, puis exploite ses résultats avant de conclure."
 )
 
+# Phase d'exploitation : outils qui comptent comme une tentative d'exploitation. Tant qu'aucun n'a
+# tourné, la phase exploit ne peut pas se conclure (le gating de clôture, par phase, ci-dessous).
+EXPLOITATION_TOOLS = {"sqlmap", "nuclei"}
+EXPLOITATION_GATING_CORRECTION = (
+    "Tu ne peux pas conclure la phase d'exploitation : aucun outil d'exploitation n'a encore été "
+    "lancé. Attaque les endpoints découverts (sqlmap sur un paramètre injectable, ou nuclei sur la "
+    "cible), confirme la faille, puis appelle report_finding avant de conclure."
+)
+
+# Gating de clôture PAR PHASE : (ensemble d'outils requis, correction si clôture prématurée). Une
+# phase absente de ce mapping n'est pas gardée. ``current_phase`` porte le nom de PHASE (recon,
+# exploit), pas le nom de rôle.
+PHASE_GATES: dict[str, tuple[frozenset[str], str]] = {
+    "recon": (frozenset(CONTENT_DISCOVERY_TOOLS), CONTENT_DISCOVERY_GATING_CORRECTION),
+    "exploit": (frozenset(EXPLOITATION_TOOLS), EXPLOITATION_GATING_CORRECTION),
+}
+
+# Séquence des rôles joués par une campagne : reconnaissance (rôle web) puis exploitation.
+CAMPAIGN_PHASES = ("web", "exploit")
+
+# Correction injectée quand le modèle renvoie un contenu non parsable (ni appel d'outil, ni fact,
+# ni finding, ni STOP/PHASE_COMPLETE). Ce contenu ne TERMINE PAS la phase : on redirige et on
+# continue (borné par max_iterations), pour ne pas laisser un format d'appel légèrement différent
+# s'échapper de la boucle (cf. qwen3-coder qui sortait en `unparsed_content`).
+UNPARSED_CONTENT_CORRECTION = (
+    "Je n'ai pas pu interpréter ta réponse. Appelle un outil via l'interface d'appel d'outils "
+    "(ou report_finding / record_fact), ou écris STOP ou PHASE_COMPLETE pour terminer la phase."
+)
+
 # G3 anti-note-spam : nombre maximal de facts acceptés d'affilée (sans exécution d'outil ni finding
 # entre eux). Au-delà, les facts sont refusés et le modèle est redirigé vers l'action.
 MAX_CONSECUTIVE_FACTS = 3
@@ -144,6 +173,28 @@ def _extract_reasoning(text: str) -> str:
     if tail:
         parts.append(tail.group(1))
     return "\n".join(p.strip() for p in parts if p.strip()).strip()
+
+
+def _extract_json_object(text: str) -> dict | None:
+    """Premier objet JSON d'un texte, même entouré de prose, ou None.
+
+    Parseur tolérant partagé par _parse_finding / _parse_fact : essaie le texte entier, puis, à
+    défaut, le premier bloc ``{...}`` équilibré trouvé. Ferme l'échappatoire `unparsed_content` pour
+    les modèles qui noient leur JSON dans du texte."""
+    s = (text or "").strip()
+    if not s:
+        return None
+    try:
+        obj = json.loads(s)
+    except (json.JSONDecodeError, ValueError):
+        m = re.search(r"\{.*\}", s, re.DOTALL)
+        if not m:
+            return None
+        try:
+            obj = json.loads(m.group(0))
+        except (json.JSONDecodeError, ValueError):
+            return None
+    return obj if isinstance(obj, dict) else None
 
 # Longueur maximale (caractères) des extraits de sortie/contenu portés par les événements.
 _EVENT_SNIPPET_CHARS = 200
@@ -206,9 +257,10 @@ class CampaignState:
     corrections: list[str] = field(default_factory=list)
     # Signatures (nom + args canoniques) des appels d'outils déjà exécutés : G1 anti-doublon.
     executed_tool_sigs: set[str] = field(default_factory=set)
-    # G2 : passe à True dès qu'un outil de CONTENT_DISCOVERY_TOOLS a réellement été exécuté
-    # (quel que soit son exit_code) ; tant qu'il est False, la clôture de phase est refusée.
-    content_discovery_done: bool = False
+    # Gating de clôture (par phase) : passe à True dès qu'un outil du gate de la PHASE courante
+    # (PHASE_GATES[current_phase]) a réellement été exécuté (quel que soit son exit_code) ; tant
+    # qu'il est False, la clôture de phase est refusée. Remis à False au début de chaque phase.
+    gate_satisfied: bool = False
     # G3 : nombre de facts émis d'affilée sans exécution d'outil ni finding entre eux. Remis à 0 par
     # une exécution d'outil réelle (``_execute_tool``) et par un finding ; au-delà de
     # ``MAX_CONSECUTIVE_FACTS``, les facts sont refusés.
@@ -290,20 +342,17 @@ class Orchestrator:
         return _coalesce_same_role(messages)
 
     def _parse_finding(self, text: str) -> Finding | None:
-        try:
-            data = json.loads(text)
-            if isinstance(data, dict) and "title" in data and "evidence" in data:
+        data = _extract_json_object(text)
+        if isinstance(data, dict) and "title" in data and "evidence" in data:
+            try:
                 return qualify(data)
-        except (json.JSONDecodeError, ValueError, KeyError):
-            pass
+            except (ValueError, KeyError):
+                return None
         return None
 
     def _parse_fact(self, text: str) -> dict | None:
-        """Brouillon de fact (``{"kind", "data"}``) émis par le modèle, ou None."""
-        try:
-            data = json.loads(text)
-        except (json.JSONDecodeError, ValueError):
-            return None
+        """Brouillon de fact (``{"kind", "data"}``) émis par le modèle, ou None (parseur tolérant)."""
+        data = _extract_json_object(text)
         if isinstance(data, dict) and "kind" in data and "data" in data:
             return data
         return None
@@ -406,10 +455,11 @@ class Orchestrator:
         self._emit("tool_call", tool=tool_name, args=tool_args)
         result = self._mcp.run_tool(tool_name, tool_args)
         self.state.executed_tool_sigs.add(sig)
-        # G2 : l'outil de découverte de contenu a RÉELLEMENT tourné (chemin d'exécution réelle, après
-        # run_tool, quel que soit exit_code) : la porte de clôture s'ouvre, même si l'outil a échoué.
-        if tool_name in CONTENT_DISCOVERY_TOOLS:
-            self.state.content_discovery_done = True
+        # Gating par phase : un outil du gate de la phase courante a RÉELLEMENT tourné (chemin
+        # d'exécution réelle, après run_tool, quel que soit exit_code) : la porte de clôture s'ouvre.
+        gate = PHASE_GATES.get(self.state.current_phase)
+        if gate and tool_name in gate[0]:
+            self.state.gate_satisfied = True
         # G3 : une exécution réelle est de l'action, elle remet la série de facts à zéro (le skip
         # de doublon, lui, ne passe jamais ici : répéter un appel déjà fait n'est pas agir).
         self.state.consecutive_facts = 0
@@ -426,14 +476,24 @@ class Orchestrator:
             output_snippet=(result.get("output") or "")[:_EVENT_SNIPPET_CHARS],
         )
 
+    def _reset_phase_state(self) -> None:
+        """Réinitialise les compteurs/flags PROPRES à une phase, entre deux phases d'une campagne :
+        budget d'itérations (--max-iter = par phase), gating (le gate de la phase précédente ne
+        compte pas), dédup G1 et série G3. Ce qui PERSISTE : le graphe de faits et les findings
+        (la phase exploit lit les découvertes de la recon)."""
+        self.state.iteration = 0
+        self.state.gate_satisfied = False
+        self.state.executed_tool_sigs = set()
+        self.state.consecutive_facts = 0
+
     def run_phase(self, role_name: str) -> list[Finding]:
         role = load_role(role_name)
         self.state.current_phase = role.phase
         findings_start = len(self.state.findings)  # le retour = les findings ajoutés DANS cette phase
         self._emit("phase_start")
-        # Raison de sortie par défaut : la boucle s'épuise. Les sorties anticipées la remplacent.
+        # Raison de sortie par défaut : la boucle s'épuise. Seuls STOP / PHASE_COMPLETE (sous réserve
+        # du gating de phase) la remplacent ; un contenu non parsé ne termine jamais une phase.
         reason = "max_iterations"
-        end_extra: dict[str, str] = {}
 
         while self.state.iteration < self.state.max_iterations:
             self.state.iteration += 1
@@ -481,21 +541,22 @@ class Orchestrator:
                 self._execute_tool(text_call[0], text_call[1])
                 continue
 
-            # Ni finding ni fact ni appel d'outil en texte : fin de phase. Tout texte non parsable (y compris un signal explicite
-            # STOP / PHASE_COMPLETE) termine la phase ; ``max_iterations`` borne le reste. La raison
-            # n'est qu'une étiquette d'observabilité : elle ne change pas ce qui termine la phase.
+            # Ni finding ni fact ni appel d'outil (même tolérant) : seuls STOP / PHASE_COMPLETE
+            # terminent la phase. Un contenu non parsable n'est PAS un signal de fin : on injecte une
+            # correction et on continue (borné par ``max_iterations``), pour fermer l'échappatoire
+            # `unparsed_content` par laquelle un format d'appel un peu différent s'évadait.
             if _STOP_RE.search(content):
                 reason = "stop"
             elif _PHASE_COMPLETE_RE.search(content):
                 reason = "phase_complete"
             else:
-                reason = "unparsed_content"
-                end_extra["snippet"] = content[:_EVENT_SNIPPET_CHARS]
-            # G2 gating : STOP / PHASE_COMPLETE refusés tant qu'aucune découverte de contenu n'a
-            # tourné. ``unparsed_content`` n'est jamais gardé : un modèle parti en texte libre doit
-            # pouvoir terminer. La boucle reste bornée par ``max_iterations``.
-            if reason in {"stop", "phase_complete"} and not self.state.content_discovery_done:
-                self.state.corrections.append(CONTENT_DISCOVERY_GATING_CORRECTION)
+                self.state.corrections.append(UNPARSED_CONTENT_CORRECTION)
+                continue
+            # Gating de clôture PAR PHASE : STOP / PHASE_COMPLETE refusés tant que l'outil de gate de
+            # la phase (découverte de contenu en recon, exploitation en exploit) n'a pas tourné.
+            gate = PHASE_GATES.get(self.state.current_phase)
+            if gate and not self.state.gate_satisfied:
+                self.state.corrections.append(gate[1])
                 reason = "max_iterations"
                 continue
             break
@@ -507,13 +568,13 @@ class Orchestrator:
             findings=len(self.state.findings),
             facts=len(self.graph.facts()),
             reason=reason,
-            **end_extra,
         )
         return self.state.findings[findings_start:]
 
     def run_campaign(self) -> list[Finding]:
         all_findings: list[Finding] = []
-        for phase in (DEFAULT_ROLE,):
+        for phase in CAMPAIGN_PHASES:
+            self._reset_phase_state()  # chaque phase repart avec son budget et son gating
             findings = self.run_phase(phase)
             all_findings.extend(findings)
         return all_findings

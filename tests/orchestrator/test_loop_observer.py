@@ -72,7 +72,7 @@ def _orch(observer, model_script, max_iter=50, mcp=None, discovered=False):
         scope=["URL_001"],
         target_description="test",
         max_iterations=max_iter,
-        content_discovery_done=discovered,
+        gate_satisfied=discovered,
     )
     return Orchestrator(
         _ScriptedModel(model_script), mcp or _ScriptedMcp(), state, observer=observer
@@ -132,13 +132,14 @@ def test_text_tool_call_markdown_fenced_and_nested_and_parameters_forms():
         assert mcp.calls == [("httpx", {"target": "URL_001"})], payload
 
 
-def test_plain_prose_still_ends_phase_as_unparsed_not_a_tool_call():
+def test_plain_prose_does_not_end_phase_and_is_not_a_tool_call():
+    # Nouveau contrat : la prose non parsée ne clôt plus la phase (ni n'est prise pour un appel).
     obs = RecordingObserver()
     mcp = _ScriptedMcp()
-    orch = _orch(obs, ["je reflechis a la cible, sans outil"], mcp=mcp)
+    orch = _orch(obs, ["je reflechis a la cible, sans outil"], max_iter=3, mcp=mcp, discovered=True)
     orch.run_phase("web")
     assert mcp.calls == []
-    assert _last(obs, "phase_end").data["reason"] == "unparsed_content"
+    assert _last(obs, "phase_end").data["reason"] == "max_iterations"
 
 
 # --- Modèles « reasoning » : blocs <think>...</think> (Foundation-Sec, etc.) -------------------
@@ -165,15 +166,16 @@ def test_think_wrapped_tool_call_is_executed():
     assert mcp.calls == [("httpx", {"target": "URL_001"})]
 
 
-def test_think_only_content_ends_phase_without_leaking_reasoning_snippet():
+def test_think_only_content_does_not_end_phase():
+    # Contenu réduit à un bloc <think> : après strip c'est vide -> non parsé -> ne clôt pas la phase.
     obs = RecordingObserver()
     mcp = _ScriptedMcp()
-    orch = _orch(obs, ["<think>je réfléchis sans rien décider</think>"], mcp=mcp)
+    orch = _orch(obs, ["<think>je réfléchis sans rien décider</think>"], max_iter=3, mcp=mcp, discovered=True)
     orch.run_phase("web")
     assert mcp.calls == []
     pe = _last(obs, "phase_end")
-    assert pe.data["reason"] == "unparsed_content"
-    assert pe.data.get("snippet", "") == ""  # le raisonnement n'atterrit pas dans le journal
+    assert pe.data["reason"] == "max_iterations"
+    assert "snippet" not in pe.data  # plus de snippet sur phase_end
 
 
 def test_tool_call_precedes_tool_result_with_expected_data():
@@ -239,19 +241,12 @@ def test_tool_result_tolerates_minimal_mcp_result():
 # --- phase_end.reason --------------------------------------------------------------------------
 
 
-def test_phase_end_reason_unparsed_carries_snippet():
+def test_phase_end_never_carries_a_snippet():
+    # Le snippet de contenu non parsé sur phase_end a été retiré (l'unparsed ne clôt plus la phase).
     obs = RecordingObserver()
-    orch = _orch(obs, ["je réfléchis à la cible..."])
+    orch = _orch(obs, ["je réfléchis à la cible..."], max_iter=2, discovered=True)
     orch.run_phase("web")
-    pe = _last(obs, "phase_end")
-    assert pe.data["reason"] == "unparsed_content" and "réfléchis" in pe.data["snippet"]
-
-
-def test_phase_end_unparsed_snippet_is_truncated():
-    obs = RecordingObserver()
-    orch = _orch(obs, ["a" * 1000])
-    orch.run_phase("web")
-    assert len(_last(obs, "phase_end").data["snippet"]) == 200
+    assert "snippet" not in _last(obs, "phase_end").data
 
 
 def test_phase_end_carries_counts_and_phase_via_event():
@@ -292,19 +287,19 @@ def test_phase_end_reason_stop():
 
 
 def test_stop_signal_is_word_bounded():
-    """``STOPPED`` / ``NONSTOP`` ne sont pas un signal STOP : contenu non parsé."""
+    """``STOPPED`` / ``NONSTOP`` ne sont pas un signal STOP : contenu non parsé, qui ne clôt PAS."""
     obs = RecordingObserver()
-    orch = _orch(obs, ["we STOPPED nothing, NONSTOP chatter"])
+    orch = _orch(obs, ["we STOPPED nothing, NONSTOP chatter"], max_iter=3, discovered=True)
     orch.run_phase("web")
-    assert _last(obs, "phase_end").data["reason"] == "unparsed_content"
+    assert _last(obs, "phase_end").data["reason"] == "max_iterations"  # ni "stop"
 
 
-def test_unparsed_content_still_ends_phase():
-    """Le comportement de terminaison est inchangé : tout texte non parsé clôt la phase."""
+def test_unparsed_content_does_not_end_phase_tool_after_prose_runs():
+    """Nouveau contrat : la prose ne clôt plus la phase ; le tour suivant (un outil) s'exécute."""
     obs = RecordingObserver()
-    orch = _orch(obs, ["bla", _tool("httpx", {"target": "URL_001"})])
+    orch = _orch(obs, ["bla", _tool("httpx", {"target": "URL_001"})], max_iter=5, discovered=True)
     orch.run_phase("web")
-    assert "tool_call" not in _kinds(obs)
+    assert "tool_call" in _kinds(obs)  # "bla" n'a pas clos : l'outil du tour suivant a tourné
     assert _kinds(obs).count("phase_end") == 1
 
 
@@ -434,16 +429,6 @@ def test_finding_title_literal_is_redacted_but_stored_finding_is_unchanged():
     assert ev.data["title"] == f"Fuite du compte {_MARK} sur URL_001"
     assert "corp.local" not in json.dumps(ev.as_dict())
     assert findings[0].title == "Fuite du compte admin@corp.local sur URL_001"  # état intact
-
-
-def test_unparsed_phase_end_snippet_literal_is_redacted():
-    obs = RecordingObserver()
-    orch = _orch(obs, ["je pense que la cible est 192.168.1.9 et URL_001"])
-    orch.run_phase("web")
-    pe = _last(obs, "phase_end")
-    assert pe.data["reason"] == "unparsed_content"
-    assert _MARK in pe.data["snippet"] and "192.168.1.9" not in pe.data["snippet"]
-    assert "URL_001" in pe.data["snippet"]
 
 
 def test_every_emitted_event_is_detect_clean_under_a_hallucinating_model():

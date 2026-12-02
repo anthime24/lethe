@@ -45,8 +45,10 @@ def test_pending_correction_is_injected_as_user_before_contract():
 
 
 def test_corrections_cleared_after_build_in_run_phase():
-    # un modèle qui termine tout de suite ; on vérifie que corrections est vidé après le 1er build
+    # un modèle qui termine tout de suite ; on vérifie que corrections est vidé après le 1er build.
+    # Gate ouvert pour que PHASE_COMPLETE conclue au 1er tour (sinon le gating ré-injecte une correction).
     orch = _orch_with_scripted_model(["PHASE_COMPLETE"])
+    orch.state.gate_satisfied = True
     orch.state.corrections.append("X")
     orch.run_phase("web")
     assert orch.state.corrections == []
@@ -104,7 +106,7 @@ def test_duplicate_correction_is_served_to_the_model_on_the_next_turn():
     # chemin run_phase : appel texte répété -> la correction est injectée au tour suivant
     call = '{"name": "whatweb", "arguments": {"target": "URL_001"}}'
     orch = _orch_with_scripted_model([call, call, "STOP"])
-    orch.state.content_discovery_done = True  # G2 : ce test porte sur G1, pas sur le gating
+    orch.state.gate_satisfied = True  # G2 : ce test porte sur G1, pas sur le gating
     orch.run_phase("web")
     assert len(orch.state.tool_history) == 1
     model_calls = orch._model.calls
@@ -119,7 +121,7 @@ def test_duplicate_correction_is_served_to_the_model_on_the_next_turn():
 
 _FEROX = '{"name":"feroxbuster","arguments":{"target":"URL_001"}}'
 _WHATWEB = '{"name":"whatweb","arguments":{"target":"URL_001"}}'
-_GATING_MARKER = "découverte de contenu"  # fragment stable de la correction de gating
+_GATING_MARKER = "aucune découverte de contenu"  # fragment UNIQUE à la correction (pas dans le prompt)
 
 
 def test_content_discovery_tools_set():
@@ -169,23 +171,23 @@ def test_failed_content_discovery_tool_still_opens_the_gate():
         _ScriptedModel([_FEROX, "PHASE_COMPLETE"]), _McpFail(), _state(), vault=PrivacyVault("t")
     )
     orch.run_phase("web")
-    assert orch.state.content_discovery_done is True
+    assert orch.state.gate_satisfied is True
     assert orch.state.iteration < orch.state.max_iterations
 
 
 @pytest.mark.parametrize("tool", sorted(CONTENT_DISCOVERY_TOOLS))
 def test_each_content_discovery_tool_opens_the_gate(tool):
     orch = _orch_empty()
-    assert orch.state.content_discovery_done is False
+    assert orch.state.gate_satisfied is False
     orch._execute_tool(tool, {"target": "URL_001"})
-    assert orch.state.content_discovery_done is True
+    assert orch.state.gate_satisfied is True
 
 
 def test_non_discovery_tool_does_not_open_the_gate():
     orch = _orch_empty()
     orch._execute_tool("whatweb", {"target": "URL_001"})
     orch._execute_tool("nmap", {"target": "URL_001"})
-    assert orch.state.content_discovery_done is False
+    assert orch.state.gate_satisfied is False
 
 
 def test_duplicate_skip_path_does_not_open_the_gate():
@@ -195,20 +197,21 @@ def test_duplicate_skip_path_does_not_open_the_gate():
     orch.state.executed_tool_sigs.add(f"feroxbuster:{json.dumps(args, sort_keys=True)}")
     orch._execute_tool("feroxbuster", args)
     assert orch.state.tool_history == []  # non exécuté
-    assert orch.state.content_discovery_done is False
+    assert orch.state.gate_satisfied is False
 
 
-def test_unparsed_content_is_never_gated():
-    # un modèle parti en texte libre doit pouvoir terminer, même sans découverte de contenu
+def test_unparsed_content_does_not_end_phase_and_is_corrected():
+    # Un contenu non parsé ne clôt PAS la phase (échappatoire fermée) : on corrige et on continue,
+    # borné par max_iterations. Un modèle parti en texte libre ne s'évade plus de la boucle.
     obs = RecordingObserver()
     orch = _orch_with_scripted_model(["je ne sais pas quoi faire"])
     orch._observer = obs
+    orch.state.max_iterations = 3
     orch.run_phase("web")
-    assert len(orch._model.calls) == 1
-    assert orch.state.content_discovery_done is False
-    assert orch.state.corrections == []
+    assert len(orch._model.calls) == 3  # a tourné jusqu'au budget, pas sorti au 1er tour
     phase_end = [e for e in obs.events if e.kind == "phase_end"][0]
-    assert phase_end.data["reason"] == "unparsed_content"
+    assert phase_end.data["reason"] == "max_iterations"
+    assert "snippet" not in phase_end.data
 
 
 def test_gating_stays_bounded_by_max_iterations():
