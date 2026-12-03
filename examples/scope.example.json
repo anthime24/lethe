@@ -1,0 +1,5 @@
+{
+  "targets": ["http://localhost:3000"],
+  "credentials": {"admin": "password"},
+  "description": "Authorized target — short context for the model (placeholders only reach it)"
+}

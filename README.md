@@ -2,124 +2,131 @@
 
 # Léthé
 
-> **Plateforme de pentest autonome, souveraine, pilotée par une IA locale.**
+> **Sovereign, autonomous penetration-testing platform driven by a local AI.**
 
-Dans la mythologie grecque, le **Léthé** est le fleuve de l'oubli : les âmes qui y boivent oublient tout. C'est exactement la promesse de ce projet — **le modèle d'IA n'a aucun souvenir, et ne voit jamais, les vraies données de ta cible.** Il raisonne uniquement sur des jetons anonymes ; les vraies valeurs ne quittent jamais ta machine.
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE) · 🇫🇷 [Version française](README.fr.md)
 
----
-
-## ⚠️ Usage autorisé uniquement
-
-Léthé est un outil de **test d'intrusion**. Ne l'utilise que sur des systèmes **que tu possèdes** ou pour lesquels tu disposes d'une **autorisation écrite explicite**. L'utilisation contre des systèmes tiers sans autorisation est illégale. Les auteurs déclinent toute responsabilité en cas d'usage abusif. L'outil affiche cet avertissement à chaque lancement.
+In Greek mythology, the **Lethe** is the river of oblivion: souls who drink from it forget everything. That is exactly this project's promise — **the AI model never remembers, and never sees, your target's real data.** It reasons only over anonymous tokens; the real values never leave your machine.
 
 ---
 
-## Pourquoi
+## ⚠️ Authorized use only
 
-Les plateformes de pentest assistées par IA envoient en général les données brutes de la cible (IP, hôtes, identifiants, URLs) à un modèle, souvent hébergé par un tiers. C'est inacceptable en contexte sensible (clinique, OIV, données personnelles).
+Léthé is a **penetration-testing** tool. Use it **only** on systems **you own** or for which you hold **explicit written authorization**. Using it against third-party systems without authorization is illegal. The authors accept no liability for misuse. The tool prints this warning on every launch.
 
-Léthé renverse le modèle : **une passerelle de confidentialité (Privacy Gateway)** tokenise toute valeur sensible **avant** qu'elle n'atteigne le modèle, et ne la réhydrate qu'au moment précis de l'exécution d'un outil, dans un conteneur isolé, en local. Le modèle, les logs et la mémoire longue ne contiennent **que des placeholders** (`URL_001`, `HOST_INTERNAL_002`, `CRED_001`…).
+---
 
-## Comment ça marche
+## Why
+
+AI-assisted pentest platforms usually send the target's raw data (IPs, hosts, credentials, URLs) to a model — often third-party-hosted. That is unacceptable in sensitive contexts (healthcare, critical infrastructure, personal data).
+
+Léthé inverts the model: a **Privacy Gateway** tokenizes every sensitive value **before** it reaches the model, and rehydrates it only at the exact moment a tool runs, inside an isolated container, locally. The model, the logs and the long-term memory contain **only placeholders** (`URL_001`, `HOST_INTERNAL_002`, `CRED_001`…).
+
+## How it works
 
 ```
-        Modèle IA local  ──(placeholders only)──►  Orchestrateur
-             ▲                                           │
-             │ sorties re-tokenisées                     │ appel d'outil (placeholder)
-             │                                           ▼
-        Privacy Gateway  ◄──réhydratation éphémère──►  Toolbox MCP (conteneur Docker)
-          (vault chiffré en RAM)                         nmap / nuclei / httpx / sqlmap …
-                                                            │
-                                                            ▼
-                                                        la cible
+        Local AI model  ──(placeholders only)──►  Orchestrator
+             ▲                                          │
+             │ re-tokenized outputs                     │ tool call (placeholder)
+             │                                          ▼
+        Privacy Gateway  ◄──ephemeral rehydration──►  MCP Toolbox (Docker container)
+          (encrypted in-RAM vault)                     nmap / nuclei / httpx / sqlmap …
+                                                           │
+                                                           ▼
+                                                        the target
 ```
 
-- **Privacy Gateway** : vault éphémère par campagne (chiffrement Fernet en RAM, jamais sur disque), placeholders déterministes, contrôle d'exfiltration par arguments typés, re-tokenisation des sorties.
-- **Toolbox MCP** : chaque outil (nmap, nuclei, httpx, katana, sqlmap, ffuf…) exécuté dans une image Docker durcie, hors-ligne, non-root, avec vérification de la chaîne d'approvisionnement (hash sha256 épinglés).
-- **Orchestrateur** : boucle modèle ↔ outils ; le modèle choisit l'outil, l'orchestrateur exécute et lui renvoie une sortie tokenisée.
-- **Mémoire deux étages** : mémoire de travail typée (fact graph) intra-campagne + leçons distillées inter-campagnes, avec filtre anti-fuite.
-- **Knowledge Base** offline + outil `kb_search` ; **observabilité** (flux live + journal JSONL + résumé de fin), elle aussi en forme placeholder.
-- **Rapport** final réhydraté **en local uniquement**.
+- **Privacy Gateway** — per-campaign ephemeral vault (Fernet encryption in RAM, never on disk), deterministic placeholders, exfiltration control via typed arguments, output re-tokenization.
+- **MCP Toolbox** — each tool (nmap, nuclei, httpx, katana, sqlmap, ffuf…) runs in a hardened, offline, non-root Docker image with supply-chain verification (pinned sha256 hashes).
+- **Orchestrator** — a model ↔ tools loop. The model picks the tool; the orchestrator runs it and returns a tokenized output. It runs a **two-phase campaign** (reconnaissance → exploitation) with **discipline guards** and a tool-based reporting channel (see below).
+- **Two-tier memory** — a typed working memory (fact graph) within a campaign + distilled cross-campaign lessons, with an anti-leak filter.
+- **Observability** — a live stream, a replayable `events.jsonl` log, and a human-readable **journal** (`journal.md`) that records what the model *does* and what it *thinks* — all in placeholder form.
+- **Report** — the final report is rehydrated **locally only**.
 
-## État du projet (honnête)
+### Discipline guards & reporting
 
-- ✅ **Campagne autonome validée de bout en bout** contre OWASP Juice Shop (modèle local `qwen2.5-coder:14b` sur GPU) : le modèle enchaîne **toute la méthodologie de reconnaissance jusqu'au scan de vulnérabilités** (`whatweb → wafw00f → naabu → katana → feroxbuster → ffuf → nuclei`), chaque outil s'exécute dans le conteneur, les sorties reviennent **re-tokenisées**, puis la phase se termine proprement et un rapport est produit, le vault purgé.
-- ✅ **Invariant de confidentialité tenu et testé** : le modèle et les logs ne voient que des placeholders ; redaction *fail-closed* des champs écrits par le modèle.
-- ✅ **Observabilité** : flux live, résumé de fin, et journal `events.jsonl` rejouable (en placeholders).
-- ⚠️ **Profondeur / vrais findings à régler** : la validation atteint le scan de vulnérabilités mais n'a pas encore produit de finding exploitable — question de **réglage** (wordlists par défaut pour feroxbuster/ffuf, templates + durée pour nuclei, exploitation plus profonde, diligence du modèle), pas d'orchestration. C'est le prochain chantier.
-- Suite de tests : **951 tests** (`python3 -m pytest`).
+Local models are capable but undisciplined. Léthé constrains the loop in code rather than by prompt alone:
+
+- **G1** blocks duplicate tool calls; **G2** gates each phase on a required tool class (content discovery in recon, an exploitation tool in exploit); **G3** caps note-spam.
+- **Reporting-as-a-tool** — findings and facts are first-class tools (`report_finding`, `record_fact`) offered to the model every turn, so agentic models that drive the structured tool channel can actually report (a text-JSON fallback is kept for models that don't).
+- **Tolerant parsing** — malformed-but-recoverable JSON is still parsed, and unparsed content never silently ends a phase.
+
+## Project status (honest)
+
+- ✅ **Autonomous campaign validated end-to-end** against local deliberately-vulnerable targets (OWASP Juice Shop, DVWA, Mutillidae) with a local model (`qwen3.5:35b-a3b` on an RTX 4090). The model runs the real chain: recon (`whatweb → wafw00f → naabu → httpx → katana → feroxbuster`) → **exploitation** (`nuclei`, `sqlmap` against discovered endpoints). Each tool runs in the container; outputs come back **re-tokenized**.
+- ✅ **Privacy invariant held and tested** — the model and logs see only placeholders; *fail-closed* redaction of model-authored fields.
+- ✅ **Reporting channel works** — facts and findings flow through dedicated tools; the two-phase split makes the model pivot to real exploitation.
+- ⚠️ **Confirmed findings depend on model and target** — reaching a confirmed, exploited finding depends on the model's agentic depth and the target's shape (classic parameterized apps like DVWA exploit readily; SPA targets are harder). This is a model-capability frontier, not an orchestration gap. See [`docs/`](docs/) and the benchmark notes.
+- Test suite: **1023 tests** (`python3 -m pytest`).
 
 ## Installation
 
 ```bash
-git clone <ton-dépôt>/lethe.git && cd lethe
-pip install -e .                      # installe la commande `lethe`
+git clone https://github.com/<you>/lethe.git && cd lethe
+pip install -e .                      # installs the `lethe` command
 
-# Toolbox Docker (outils offensifs, hors-ligne) :
+# Docker toolbox (offensive tools, offline):
 docker build -t lethe-toolbox:dev toolbox/
 
-# Un modèle servi en OpenAI-compatible (Ollama, vLLM…) avec ≥ 20K de contexte.
-# Avec Ollama, fixe le contexte via un Modelfile :
-printf 'FROM <ton-modèle>\nPARAMETER num_ctx 32768\n' > Modelfile
-ollama create <ton-modèle>-ctx32k -f Modelfile
+# A model served OpenAI-compatible (Ollama, vLLM…) with ≥ 20K context.
+# With Ollama, set the context via a Modelfile:
+printf 'FROM <your-model>\nPARAMETER num_ctx 20000\n' > Modelfile
+ollama create <your-model>-ctx20k -f Modelfile
 ```
 
-> **Important (num_ctx)** : le préflight mesure le besoin (~20K tokens) et **refuse de démarrer** plutôt que de tronquer en silence. Les endpoints OpenAI-compat d'Ollama **ignorent** `options.num_ctx` — fixe le contexte côté moteur (Modelfile ci-dessus, ou flag de lancement pour vLLM).
+> **Important (num_ctx)** — the preflight measures the need (~20K tokens) and **refuses to start** rather than silently truncate. Ollama's OpenAI-compatible endpoint **ignores** `options.num_ctx` for some builds — set the context on the engine side (Modelfile above, or a launch flag for vLLM). Preload the model before a run to avoid a cold-load timeout.
 
 ## Usage
 
 ```bash
-# scope.json : le périmètre autorisé
-echo '{"targets": ["http://localhost:3000"], "description": "cible autorisee"}' > scope.json
+# scope.json : the authorized perimeter (see examples/scope.example.json)
+echo '{"targets": ["http://localhost:3000"], "credentials": {}, "description": "authorized target"}' > scope.json
 
 lethe run \
   --scope scope.json \
   --model-url http://localhost:11434/v1 \
-  --model-name <ton-modèle>-ctx32k \
-  --num-ctx 32768 \
+  --model-name <your-model>-ctx20k \
+  --num-ctx 20000 \
   --max-iter 25 \
-  --report rapport.md
+  --report report.md
 ```
 
-Pendant la campagne tu vois le **flux live** (chaque outil, chaque finding), puis un **résumé de fin**. À côté du rapport, un **journal structuré** `rapport.events.jsonl` (rejouable, en placeholders). Options : `--quiet` (silencieux), `-v` (verbeux), `--events <chemin>`, `--no-memory`, `--vault-ttl`, `--max-iter`.
+During the campaign you see the **live stream** (each tool, each finding), then an **end summary**. Alongside the report you get:
 
-```bash
-lethe run --help      # toutes les options
-```
+- **`report.md`** — the findings-centric final report (rehydrated, local).
+- **`report.journal.md`** — a readable, step-by-step journal of what the model did **and thought**, phase by phase (great for understanding and debugging a run).
+- **`report.events.jsonl`** — a replayable structured event log (placeholders only).
+
+Options: `--quiet`, `-v` (verbose), `--journal <path>`, `--events <path>`, `--no-memory`, `--vault-ttl`, `--max-iter`. Run `lethe run --help` for all of them.
 
 ## Tests
 
 ```bash
-python3 -m pytest -q                       # toute la suite
-python3 -m pytest tests/observability/ -v  # observabilité
-python3 -m pytest tests/test_campaign_observer.py -v   # anti-fuite des logs
+python3 -m pytest -q                       # full suite
+python3 -m pytest tests/observability/ -v  # observability
+python3 -m pytest tests/test_campaign_observer.py -v   # log anti-leak
 ```
 
 ## Documentation
 
-Les documents de conception et plans d'implémentation vivent dans [`docs/`](docs/) :
+Design docs and implementation plans live in [`docs/`](docs/). The threat model and the orchestration/reporting design are the best entry points.
 
-- Conception principale : [`docs/design/2026-11-12-plateforme-pentest-autonome-souveraine-design.md`](docs/design/2026-11-12-plateforme-pentest-autonome-souveraine-design.md)
-- Fact graph + Knowledge Base : [`docs/design/2026-11-18-lethe-factgraph-kb-design.md`](docs/design/2026-11-18-lethe-factgraph-kb-design.md)
-- Observabilité : [`docs/design/2026-11-25-lethe-observabilite-design.md`](docs/design/2026-11-25-lethe-observabilite-design.md)
-- Les plans correspondants sont dans [`docs/plans/`](docs/plans/).
+## Privacy: the threat model
 
-## Confidentialité : le modèle de menace
+- The AI model **never** receives a real value (IP, host, domain, URL, email, credential) — only deterministic placeholders.
+- Tool outputs are **re-tokenized** before returning to the model.
+- Long-term memory and logs contain **no** real value (anti-leak filter + fail-closed redaction at the log boundary).
+- Only the **final report**, generated locally, is rehydrated with real values.
+- The vault is **ephemeral** (RAM, TTL) and purged on completion or interruption.
 
-- Le modèle d'IA ne reçoit **jamais** de valeur réelle (IP, hôte, domaine, URL, email, identifiant) — uniquement des placeholders déterministes.
-- Les sorties d'outils sont **re-tokenisées** avant de revenir au modèle.
-- La mémoire longue et les journaux ne contiennent **aucune** valeur réelle (filtre anti-fuite + redaction fail-closed à la frontière des logs).
-- Seul le **rapport final**, généré en local, est réhydraté avec les vraies valeurs.
-- Le vault est **éphémère** (RAM, TTL) et purgé à la fin ou à l'interruption.
+## License & ownership
 
-## Licence & propriété
+Léthé is released under the **GNU AGPL-3.0-or-later** (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).
 
-Léthé est publié sous licence **GNU AGPL-3.0-or-later** (voir [`LICENSE`](LICENSE) et [`NOTICE`](NOTICE)).
+**Copyright (C) 2026 Antonin Amouyal.** The AGPL conveys **no transfer of ownership**: the author retains copyright. The AGPL ensures that any modified version — or any **network service** built on Léthé — must itself stay open source under the AGPL and provide its source, preventing closed appropriation of the project.
 
-**Copyright (C) 2026 Antonin Amouyal.** La licence AGPL n'emporte **aucun transfert de propriété** : l'auteur reste titulaire du droit d'auteur. L'AGPL garantit que toute version modifiée ou tout **service réseau** bâti sur Léthé doit, à son tour, rester open source sous AGPL et en fournir le code source — ce qui empêche l'appropriation fermée du projet.
+Contributions are welcome via pull request; the official repository and project direction remain under the maintainer's control. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-Les contributions sont bienvenues via *pull request* ; le dépôt officiel et la direction du projet restent sous le contrôle du mainteneur.
+## Tech stack
 
-## Pile technique
-
-Python 3.12+ · `cryptography` (vault) · MCP SDK · Docker SDK · `httpx` · pytest/ruff/pyright. Aucune dépendance réseau au moment de l'exécution des tests.
+Python 3.12+ · `cryptography` (vault) · MCP SDK · Docker SDK · `httpx` · pytest/ruff/pyright. No network dependency when the test suite runs.

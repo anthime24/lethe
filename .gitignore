@@ -31,3 +31,10 @@ venv/
 
 # Worktrees (SDD isolation)
 .worktrees/
+
+# Campaign run outputs (reports, readable journals, event logs)
+report.md
+report.events.jsonl
+report.journal.md
+*.events.jsonl
+*.journal.md
