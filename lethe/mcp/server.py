@@ -39,9 +39,19 @@ class McpServer:
     ) -> None:
         self._vault = vault
         self._scope = scope
-        self._guard = guard or ExecutionGuard()
+        # Guard construit paresseusement : un ExecutionGuard par défaut vérifie
+        # l'image Docker dans son __init__. Le différer jusqu'à la première
+        # exécution d'un outil non-local permet de construire une campagne
+        # (préflight, refus, listing d'outils) sans Docker ; l'image n'est
+        # requise que lorsqu'un outil l'utilise réellement.
+        self._guard = guard
         self._gateway = gateway or CommandGateway()
         self._kb = kb
+
+    def _ensure_guard(self) -> ExecutionGuard:
+        if self._guard is None:
+            self._guard = ExecutionGuard()
+        return self._guard
 
     def check_exfiltration(
         self, tool_def: ToolDef, args: dict[str, str]
@@ -110,7 +120,7 @@ class McpServer:
                     "error": "Command blocked by gateway"}
 
         argv = shlex.split(gw_result.command)
-        completed = self._guard.run(
+        completed = self._ensure_guard().run(
             argv,
             needs_raw_socket=tool_def.needs_raw_socket,
         )
