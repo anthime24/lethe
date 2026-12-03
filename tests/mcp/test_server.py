@@ -1,17 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests du serveur MCP, du guard et du contrôle d'exfiltration typé."""
 
-import re
 
 import pytest
 
-from lethe.gateway.gateway import CommandGateway
-from lethe.gateway.tokenizer import PLACEHOLDER_ANY_RE, tokenize
+from lethe.gateway.tokenizer import PLACEHOLDER_ANY_RE
 from lethe.gateway.vault import Category, PrivacyVault
 from lethe.mcp.guard import CompletedRun, ExecutionGuard
 from lethe.mcp.server import McpServer
-from lethe.mcp.tools import TOOLS, ArgRole, ToolDef, ToolArg
-
+from lethe.mcp.tools import TOOLS, ArgRole
 
 # ---------------------------------------------------------------------------
 # Fixtures

@@ -35,6 +35,13 @@ packages = ["lethe"]
 target-version = "py312"
 line-length = 100
 
+[tool.ruff.lint]
+# Pyflakes (real bugs: unused imports/vars, undefined names) + import errors +
+# syntax/runtime errors + import sorting. Intentional: the gateway/guard code
+# uses deliberately broad `except` blocks, so the opinionated style categories
+# (BLE, S, SIM, …) are left out of the gate.
+select = ["E4", "E9", "F", "I"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

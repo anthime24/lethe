@@ -14,8 +14,8 @@ from lethe.memory.factgraph import FactGraph
 from lethe.model.context import GRAPH_RENDER_MAX_TOKENS, LOOP_OUTPUT_CHARS, LOOP_TAIL
 from lethe.observability.events import Event
 from lethe.observability.observer import NullObserver, Observer
-from lethe.orchestrator.qualifier import Finding, FindingStatus, qualify
-from lethe.orchestrator.roles import DEFAULT_ROLE, Role, load_role
+from lethe.orchestrator.qualifier import Finding, qualify
+from lethe.orchestrator.roles import Role, load_role
 
 # Titre du message qui porte le rendu du FactGraph (mémoire de travail structurée).
 GRAPH_HEADER = "## Mémoire de travail (faits)\n"

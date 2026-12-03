@@ -8,8 +8,6 @@ un outil non-local passe toujours par le contrôle d'exfiltration et le guard.
 
 import json
 
-import pytest
-
 from lethe.gateway.vault import PrivacyVault
 from lethe.mcp.server import McpServer
 from lethe.memory.knowledge import KnowledgeBase

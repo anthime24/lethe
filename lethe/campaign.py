@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from lethe.gateway.gateway import CommandGateway
-from lethe.gateway.tokenizer import tokenize, register_credentials
+from lethe.gateway.tokenizer import tokenize
 from lethe.gateway.vault import Category, PrivacyVault
 from lethe.mcp.guard import ExecutionGuard
 from lethe.mcp.server import McpServer
@@ -21,7 +21,6 @@ from lethe.observability.events import Event
 from lethe.observability.observer import NullObserver, Observer
 from lethe.orchestrator.loop import CampaignState, Orchestrator
 from lethe.orchestrator.qualifier import Finding
-
 
 BANNER = """\
 ══════════════════════════════════════════════════════

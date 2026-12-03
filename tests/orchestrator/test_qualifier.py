@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests de la qualification des findings."""
 
-import pytest
 
 from lethe.orchestrator.qualifier import (
-    Finding,
     FindingStatus,
     Severity,
     qualify,

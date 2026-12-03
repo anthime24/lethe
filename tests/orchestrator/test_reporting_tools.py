@@ -18,7 +18,7 @@ from lethe.orchestrator.loop import (
     TOOL_USE_CONTRACT,
     Orchestrator,
 )
-from tests.orchestrator.test_loop_facts import _Mcp, _Response, _orch_empty, _state
+from tests.orchestrator.test_loop_facts import _Mcp, _orch_empty, _Response, _state
 
 
 class _StructuredModel:
@@ -56,7 +56,7 @@ def test_report_finding_via_structured_tool_use_produces_a_finding():
             _Response(content="PHASE_COMPLETE"),
         ]
     )
-    orch.state.content_discovery_done = True  # G2 hors sujet ici
+    orch.state.gate_satisfied = True  # G2 hors sujet ici
     findings = orch.run_phase("web")
     assert len(findings) == 1
     assert findings[0].title == "SQLi sur q"
@@ -90,7 +90,7 @@ def test_record_fact_tool_respects_note_spam_cap():
 def test_report_finding_tool_does_not_open_g2_gate():
     orch = _orch_empty()
     orch._execute_tool(REPORT_FINDING_TOOL, {"title": "T", "evidence": "e"})
-    assert orch.state.content_discovery_done is False
+    assert orch.state.gate_satisfied is False
 
 
 def test_report_finding_resets_consecutive_facts():
@@ -105,7 +105,7 @@ def test_report_finding_resets_consecutive_facts():
 
 def test_reporting_tools_are_offered_to_the_model():
     orch = _orch_structured([_Response(content="STOP")])
-    orch.state.content_discovery_done = True
+    orch.state.gate_satisfied = True
     orch.run_phase("web")
     names = {t["name"] for t in orch._model.tools_seen[0]}
     assert REPORT_FINDING_TOOL in names
@@ -135,7 +135,7 @@ def test_content_json_finding_fallback_still_works():
             _Response(content="PHASE_COMPLETE"),
         ]
     )
-    orch.state.content_discovery_done = True
+    orch.state.gate_satisfied = True
     findings = orch.run_phase("web")
     assert len(findings) == 1
     assert findings[0].title == "XSS"
@@ -144,6 +144,6 @@ def test_content_json_finding_fallback_still_works():
 def test_record_fact_via_text_tool_call_path():
     call = '{"name": "record_fact", "arguments": {"kind": "service", "data": {"host": "HOST_INTERNAL_001"}}}'
     orch = _orch_structured([_Response(content=call), _Response(content="STOP")])
-    orch.state.content_discovery_done = True
+    orch.state.gate_satisfied = True
     orch.run_phase("web")
     assert len(orch.graph.facts()) == 1

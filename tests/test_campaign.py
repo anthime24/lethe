@@ -8,13 +8,12 @@ import pytest
 
 from lethe.campaign import BANNER, CampaignResult, Scope, run_campaign
 from lethe.gateway.vault import Category, PrivacyVault
-from lethe.memory.longterm import LongTermMemory
 from lethe.mcp.guard import CompletedRun
+from lethe.memory.longterm import LongTermMemory
 from lethe.model.context import ContextBudgetError
 from lethe.orchestrator.loop import Orchestrator
 from lethe.orchestrator.qualifier import Finding, FindingStatus, Severity
 from lethe.report import build_report
-
 
 # ---------------------------------------------------------------------------
 # Mocks

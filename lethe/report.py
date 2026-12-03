@@ -7,12 +7,13 @@ from datetime import datetime, timezone
 
 from lethe.campaign import CampaignResult
 from lethe.gateway.vault import PrivacyVault
-from lethe.orchestrator.qualifier import Finding, FindingStatus, Severity
+from lethe.orchestrator.qualifier import FindingStatus, Severity
 
 
 def _rehydrate_field(text: str, vault: PrivacyVault) -> str:
     """Réhydrate tous les placeholders d'un champ."""
     import re
+
     from lethe.gateway.tokenizer import PLACEHOLDER_ANY_RE
 
     def _replace(m: re.Match) -> str:

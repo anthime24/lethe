@@ -11,7 +11,6 @@ from lethe.memory.longterm import Lesson, LongTermMemory
 from lethe.memory.verify import is_safe, verify_lesson
 from lethe.orchestrator.qualifier import Finding, FindingStatus, Severity
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------

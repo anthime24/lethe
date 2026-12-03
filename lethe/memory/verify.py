@@ -14,7 +14,6 @@ from lethe.gateway.tokenizer import PLACEHOLDER_ANY_RE, detect
 from lethe.gateway.vault import PrivacyVault
 from lethe.memory.longterm import Lesson
 
-
 _IP_RE = re.compile(
     r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"
 )

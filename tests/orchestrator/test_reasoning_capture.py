@@ -23,7 +23,7 @@ class _Model:
 
 def _orch(responses):
     orch = Orchestrator(_Model(responses), _Mcp(), _state(), vault=PrivacyVault("t"))
-    orch.state.content_discovery_done = True  # ne pas gater la clôture
+    orch.state.gate_satisfied = True  # ne pas gater la clôture
     obs = RecordingObserver()
     orch._observer = obs
     return orch, obs

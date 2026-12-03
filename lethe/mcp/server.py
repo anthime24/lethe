@@ -20,9 +20,8 @@ import shlex
 from urllib.parse import urlparse
 
 from lethe.gateway.gateway import CommandGateway
-from lethe.gateway.tokenizer import PLACEHOLDER_ANY_RE
 from lethe.gateway.vault import PrivacyVault
-from lethe.mcp.guard import CompletedRun, ExecutionGuard
+from lethe.mcp.guard import ExecutionGuard
 from lethe.mcp.tools import TOOLS, ArgRole, ToolDef
 from lethe.memory.knowledge import KnowledgeBase
 

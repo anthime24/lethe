@@ -1,13 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests de la boucle d'orchestration."""
 
-import pytest
 
-from lethe.gateway.tokenizer import PLACEHOLDER_ANY_RE
-from lethe.gateway.vault import Category, PrivacyVault
 from lethe.orchestrator.loop import CampaignState, Orchestrator
 from lethe.orchestrator.qualifier import Finding, FindingStatus, Severity
-
 
 # ---------------------------------------------------------------------------
 # Mocks
@@ -80,7 +76,7 @@ class TestOrchestrator:
             target_description="Scan IP_PRIVATE_001",
         )
         orch = Orchestrator(model, mcp, state)
-        findings = orch.run_phase("web")
+        orch.run_phase("web")
         assert len(mcp.calls) == 1
         assert mcp.calls[0][0] == "nmap"
 
@@ -94,7 +90,7 @@ class TestOrchestrator:
         # L'orchestrateur doit le parser et le qualifier
         # (l'implémentation exacte dépend du format de sortie du modèle)
         state = CampaignState(scope=["IP_PRIVATE_001"], target_description="test")
-        orch = Orchestrator(model, FakeMcpServer(), state)
+        Orchestrator(model, FakeMcpServer(), state)
         # Ce test vérifie que l'orchestrateur appelle qualify
         # L'implémentation détermine le format exact
 
