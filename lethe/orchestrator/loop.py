@@ -265,6 +265,10 @@ class CampaignState:
     # une exécution d'outil réelle (``_execute_tool``) et par un finding ; au-delà de
     # ``MAX_CONSECUTIVE_FACTS``, les facts sont refusés.
     consecutive_facts: int = 0
+    # Auto-report (Mur C) : signatures (outil + cible + preuve) des findings déjà émis
+    # automatiquement sur verdict confirmé, pour ne pas les ré-émettre. PERSISTE entre phases
+    # (comme les findings), donc jamais réinitialisé par _reset_phase_state.
+    auto_reported_sigs: set[str] = field(default_factory=set)
 
 
 class Orchestrator:
@@ -474,6 +478,29 @@ class Orchestrator:
             timed_out=bool(result.get("timed_out", False)),
             withheld=list(result.get("withheld") or []),
             output_snippet=(result.get("output") or "")[:_EVENT_SNIPPET_CHARS],
+        )
+        self._maybe_auto_report(tool_name, tool_args, result)
+
+    def _maybe_auto_report(self, tool_name: str, tool_args: dict, result: dict) -> None:
+        """Auto-report (Mur C) : un verdict d'outil confirmé émet un finding directement, sans
+        dépendre du modèle. Dédupliqué sur (outil, cible, preuve). L'evidence est déjà re-tokenisée
+        par le gateway (placeholders) ; elle passe par ``qualify`` comme tout finding."""
+        verdict = result.get("verdict") or {}
+        if not verdict.get("confirmed"):
+            return
+        summary = verdict.get("summary", "")
+        target = tool_args.get("url") or tool_args.get("target") or ""
+        sig = f"{tool_name}:{target}:{summary}"
+        if sig in self.state.auto_reported_sigs:
+            return
+        self.state.auto_reported_sigs.add(sig)
+        self._register_finding(
+            qualify({
+                "title": f"Faille confirmée par {tool_name} sur {target or 'la cible'}",
+                "status": "confirmed",
+                "severity": verdict.get("severity") or "medium",
+                "evidence": summary,
+            })
         )
 
     def _reset_phase_state(self) -> None:
