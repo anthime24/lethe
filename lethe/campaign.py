@@ -38,6 +38,9 @@ class Scope:
     targets: list[str]
     credentials: dict[str, str] = field(default_factory=dict)
     description: str = ""
+    # Session authentifiée fournie : {"cookies": {nom: valeur}, "headers": {nom: valeur}}.
+    # Injectée dans les outils HTTP au bord d'exécution ; jamais vue par le modèle.
+    session: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -89,12 +92,25 @@ def run_campaign(
 
         description_tok = tokenize(scope.description, vault) if scope.description else ""
 
+        # Session authentifiée : les valeurs sont des secrets (CRED) -- tokenisées pour le modèle
+        # et les logs, réhydratées seulement dans le conteneur par McpServer._session_argv.
+        session_arg: dict = {}
+        cookies = scope.session.get("cookies") or {}
+        if cookies:
+            cookie_str = "; ".join(f"{name}={value}" for name, value in cookies.items())
+            session_arg["cookie"] = vault.register(cookie_str, Category.CRED)
+        session_headers = scope.session.get("headers") or {}
+        session_arg["headers"] = {
+            name: vault.register(value, Category.CRED) for name, value in session_headers.items()
+        }
+
         mcp = McpServer(
             vault=vault,
             scope=scope_hosts,
             guard=guard,
             gateway=CommandGateway(),
             kb=KnowledgeBase(KnowledgeBase.default_root()),
+            session=session_arg,
         )
 
         state = CampaignState(

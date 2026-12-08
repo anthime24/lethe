@@ -25,6 +25,9 @@ from lethe.mcp.guard import ExecutionGuard
 from lethe.mcp.tools import TOOLS, ArgRole, ToolDef
 from lethe.memory.knowledge import KnowledgeBase
 
+# Outils HTTP qui reçoivent la session authentifiée (cookie + en-têtes).
+_HTTP_SESSION_TOOLS = frozenset({"sqlmap", "nuclei", "httpx", "katana", "ffuf"})
+
 
 class McpServer:
     """Serveur MCP pour Léthé."""
@@ -36,9 +39,13 @@ class McpServer:
         guard: ExecutionGuard | None = None,
         gateway: CommandGateway | None = None,
         kb: KnowledgeBase | None = None,
+        session: dict | None = None,
     ) -> None:
         self._vault = vault
         self._scope = scope
+        # Session authentifiée (fournie par le scope) : placeholders de secrets vault, réhydratés
+        # au bord d'exécution et ajoutés à ``argv`` pour les outils HTTP. Le modèle ne la voit jamais.
+        self._session = session or {}
         # Guard construit paresseusement : un ExecutionGuard par défaut vérifie
         # l'image Docker dans son __init__. Le différer jusqu'à la première
         # exécution d'un outil non-local permet de construire une campagne
@@ -52,6 +59,28 @@ class McpServer:
         if self._guard is None:
             self._guard = ExecutionGuard()
         return self._guard
+
+    def _session_argv(self, tool_name: str) -> list[str]:
+        """Flags de session (valeurs RÉELLES réhydratées) pour un outil HTTP ; ``[]`` sinon.
+
+        sqlmap porte le cookie via ``--cookie`` ; les autres outils HTTP via un en-tête
+        ``-H "Cookie: …"``. Les en-têtes supplémentaires passent par ``-H`` partout. Les valeurs
+        réelles n'existent que dans l'``argv`` remis au conteneur, jamais côté modèle ni dans les logs."""
+        if tool_name not in _HTTP_SESSION_TOOLS or not self._session:
+            return []
+        cookie_ph = self._session.get("cookie")
+        cookie = self._vault.rehydrate(cookie_ph, allow_secret=True) if cookie_ph else None
+        headers = {
+            name: self._vault.rehydrate(ph, allow_secret=True)
+            for name, ph in (self._session.get("headers") or {}).items()
+        }
+        out: list[str] = []
+        if cookie:
+            out += ["--cookie", cookie] if tool_name == "sqlmap" else ["-H", f"Cookie: {cookie}"]
+        for name, value in headers.items():
+            if value:
+                out += ["-H", f"{name}: {value}"]
+        return out
 
     def check_exfiltration(
         self, tool_def: ToolDef, args: dict[str, str]
@@ -120,6 +149,7 @@ class McpServer:
                     "error": "Command blocked by gateway"}
 
         argv = shlex.split(gw_result.command)
+        argv += self._session_argv(tool_name)
         completed = self._ensure_guard().run(
             argv,
             needs_raw_socket=tool_def.needs_raw_socket,

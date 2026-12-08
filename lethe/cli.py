@@ -67,6 +67,7 @@ def main() -> None:
         targets=scope_data["targets"],
         credentials=scope_data.get("credentials", {}),
         description=scope_data.get("description", ""),
+        session=scope_data.get("session", {}),
     )
 
     model = ModelClient(
