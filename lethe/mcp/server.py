@@ -23,6 +23,7 @@ from lethe.gateway.gateway import CommandGateway
 from lethe.gateway.vault import PrivacyVault
 from lethe.mcp.guard import ExecutionGuard
 from lethe.mcp.tools import TOOLS, ArgRole, ToolDef
+from lethe.mcp.verdict import summarize
 from lethe.memory.knowledge import KnowledgeBase
 
 # Outils HTTP qui reçoivent la session authentifiée (cookie + en-têtes).
@@ -160,12 +161,27 @@ class McpServer:
             raw_output += "\n" + completed.stderr
         sanitized = self._gateway.sanitize_output(raw_output, self._vault)
 
+        # Verdict (Mur B) : remonter la conclusion en tête, pour que le modèle ET l'extrait
+        # d'événement (tronqué) la voient, et permettre l'auto-report. Calculé APRÈS sanitisation.
+        verdict = summarize(tool_name, sanitized)
+        output = sanitized
+        if verdict.summary:
+            output = (
+                f"=== VERDICT ({tool_name}) ===\n{verdict.summary}\n"
+                f"=== SORTIE ===\n{sanitized}"
+            )
+
         return {
-            "output": sanitized,
+            "output": output,
             "exit_code": completed.exit_code,
             "timed_out": completed.timed_out,
             "withheld": gw_result.withheld,
             "error": None,
+            "verdict": {
+                "confirmed": verdict.confirmed,
+                "summary": verdict.summary,
+                "severity": verdict.severity,
+            },
         }
 
     def _run_local(self, tool_def: ToolDef, args: dict[str, str]) -> dict:
