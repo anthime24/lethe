@@ -7,6 +7,16 @@ All notable changes to Léthé are documented here. Format loosely follows
 ## [Unreleased]
 
 ### Added
+- **Authenticated sessions** — the scope may carry a `session` (`cookies`/`headers`); its values are
+  stored as vault secrets (never shown to the model) and injected into HTTP tools (`sqlmap --cookie`,
+  `nuclei`/`httpx`/`katana`/`ffuf -H "Cookie: …"`) only inside the container. Unblocks login-gated
+  targets (DVWA, Mutillidae).
+- **Tool verdict extraction** — `sqlmap`/`nuclei` conclusions (injectable, payload, DBMS, high/critical
+  matches) are surfaced at the top of the tool output (and the event snippet), instead of a truncated
+  banner.
+- **Auto-report on proof** — a confirmed tool verdict makes the orchestrator emit a `report_finding`
+  itself (deduplicated), so a demonstrated vulnerability becomes a recorded finding without depending
+  on the model's discipline. Validated end-to-end against live DVWA (confirmed SQLi → CONFIRMED/high).
 - **Multi-phase orchestration** — a campaign now runs a reconnaissance phase (`web` role) then a
   dedicated **exploitation** phase (`exploit` role, focused on `sqlmap`/`nuclei` against discovered
   endpoints). The fact graph persists across phases, so the exploit phase sees what recon found.

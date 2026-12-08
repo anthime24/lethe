@@ -1,0 +1,8 @@
+{
+  "targets": ["http://localhost:8081/vulnerabilities/sqli/?id=1&Submit=Submit"],
+  "credentials": {"admin": "password"},
+  "session": {
+    "cookies": {"PHPSESSID": "REMPLACER_PAR_UNE_SESSION_VALIDE", "security": "low"}
+  },
+  "description": "DVWA authentifie (SQLi) — scan avec session fournie"
+}
