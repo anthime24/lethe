@@ -20,6 +20,7 @@ import shlex
 from urllib.parse import urlparse
 
 from lethe.gateway.gateway import CommandGateway
+from lethe.gateway.tokenizer import PLACEHOLDER_ANY_RE
 from lethe.gateway.vault import PrivacyVault
 from lethe.mcp.guard import ExecutionGuard
 from lethe.mcp.tools import TOOLS, ArgRole, ToolDef
@@ -28,6 +29,11 @@ from lethe.memory.knowledge import KnowledgeBase
 
 # Outils HTTP qui reçoivent la session authentifiée (cookie + en-têtes).
 _HTTP_SESSION_TOOLS = frozenset({"sqlmap", "nuclei", "httpx", "katana", "ffuf"})
+
+# Caractères par lesquels un suffixe collé à un placeholder de cible peut légitimement
+# commencer : chemin (/), query (?), fragment (#) ou port (:). Tout le reste (ex. un nom
+# d'hôte collé directement après le token) est refusé — il introduirait une destination.
+_TARGET_SUFFIX_SEPARATORS = ("/", "?", "#", ":")
 
 
 class McpServer:
@@ -83,6 +89,24 @@ class McpServer:
                 out += ["-H", f"{name}: {value}"]
         return out
 
+    def _rehydrate_target_prefix(self, value: str) -> str | None:
+        """Réhydrate un placeholder de TÊTE suivi d'un suffixe de continuation, ou ``None``.
+
+        ``URL_002/vulnerabilities/sqli/?id=1`` → ``http://host/vulnerabilities/sqli/?id=1``.
+        Le token doit être au tout début ; le suffixe (s'il existe) doit commencer par un
+        séparateur de chemin/port/query/fragment, sinon on refuse (un suffixe arbitraire
+        collerait un nouvel hôte au token). L'hôte réel reste soumis au contrôle de scope."""
+        match = PLACEHOLDER_ANY_RE.match(value)
+        if match is None:
+            return None
+        suffix = value[match.end():]
+        if suffix and suffix[0] not in _TARGET_SUFFIX_SEPARATORS:
+            return None
+        base = self._vault.rehydrate(match.group(0))
+        if base is None:
+            return None
+        return base + suffix
+
     def check_exfiltration(
         self, tool_def: ToolDef, args: dict[str, str]
     ) -> list[str]:
@@ -95,8 +119,16 @@ class McpServer:
             value = args[arg_def.name]
             resolved = self._vault.rehydrate(value)
             if resolved is None:
-                errors.append(f"Unknown placeholder: {value}")
-                continue
+                # Le modèle recompose fréquemment une cible : <placeholder-URL/hôte> + un
+                # chemin/port/query découvert en recon (ex. URL_002/vulnerabilities/sqli/?id=1).
+                # On réhydrate le placeholder de TÊTE et on garde le suffixe, à condition qu'il
+                # soit une continuation (chemin/port/query/fragment) — jamais un nouvel hôte.
+                # Le contrôle de scope ci-dessous s'applique ensuite à l'hôte réel réhydraté,
+                # donc un suffixe ne peut pas servir à sortir du scope.
+                resolved = self._rehydrate_target_prefix(value)
+                if resolved is None:
+                    errors.append(f"Unknown placeholder: {value}")
+                    continue
             if "://" in resolved:
                 host = urlparse(resolved).hostname or resolved
             else:

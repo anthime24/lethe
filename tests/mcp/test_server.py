@@ -107,6 +107,40 @@ class TestExfiltrationControl:
         )
         assert errors == []
 
+    def test_glued_path_on_placeholder_in_scope_passes(self, vault, scope):
+        """Le modèle recompose <placeholder-URL> + chemin/query découvert en recon
+        (ex. URL_001/vulnerabilities/sqli/?id=1) : accepté si l'hôte réel est dans le scope."""
+        server = McpServer(vault, scope, guard=FakeGuard())
+        errors = server.check_exfiltration(
+            TOOLS["sqlmap"], {"url": "URL_001/vulnerabilities/sqli/?id=1"}
+        )
+        assert errors == []
+
+    def test_glued_port_suffix_on_host_placeholder_passes(self, vault, scope):
+        """Un suffixe port/chemin sur un placeholder d'hôte est une continuation valide."""
+        server = McpServer(vault, scope, guard=FakeGuard())
+        errors = server.check_exfiltration(
+            TOOLS["sqlmap"], {"url": "IP_PRIVATE_001:8080/app?id=1"}
+        )
+        assert errors == []
+
+    def test_glued_path_out_of_scope_still_rejected(self, vault, scope):
+        """Un suffixe de chemin ne contourne PAS le scope : l'hôte réhydraté reste vérifié."""
+        vault.register("http://evil.ninja", Category.URL)  # URL_002
+        server = McpServer(vault, scope, guard=FakeGuard())
+        errors = server.check_exfiltration(
+            TOOLS["sqlmap"], {"url": "URL_002/path?x=1"}
+        )
+        assert len(errors) > 0
+
+    def test_glued_non_path_suffix_rejected(self, vault, scope):
+        """Un suffixe qui n'est pas une continuation (nouvel hôte collé après le token) → rejeté."""
+        server = McpServer(vault, scope, guard=FakeGuard())
+        errors = server.check_exfiltration(
+            TOOLS["sqlmap"], {"url": "URL_001evil.example.com"}
+        )
+        assert len(errors) > 0
+
 
 # ---------------------------------------------------------------------------
 # Tests du serveur MCP (run_tool)
