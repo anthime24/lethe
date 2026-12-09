@@ -39,6 +39,18 @@ All notable changes to Léthé are documented here. Format loosely follows
   non-parsable model turn no longer silently ends a phase (it injects a correction and continues,
   bounded by `--max-iter`), closing the `unparsed_content` escape hatch.
 - Relicensed from **Apache-2.0 to GNU AGPL-3.0-or-later** across all modules and tests.
+- **Exploit targeting** — the exploitation methodology now prioritises URLs carrying a query
+  parameter (`?id=…`), starting with the scope's own targets; an HTTP 500 without a parameter is
+  demoted to a secondary hint (it previously misdirected the model onto parameterless pages).
+
+### Fixed
+- **Recomposed targets no longer blocked** — a target rebuilt by the model as
+  `<url/host placeholder>` + a discovered `/path?query` (e.g. `URL_002/vulnerabilities/sqli/?id=1`)
+  was rejected as an "Unknown placeholder" (`exit -1`), so `sqlmap`/`nuclei` never ran. The
+  exfiltration check now rehydrates the leading placeholder and keeps a path/port/query/fragment
+  suffix, while still validating the *real* host against the scope. This was the blocker behind the
+  benchmark's zero findings; with it fixed, a full model-driven campaign reaches a **CONFIRMED/high**
+  SQLi finding on authenticated DVWA end-to-end.
 
 ### Notes
 - Reaching a confirmed, exploited finding depends on the model's agentic depth and the target's
